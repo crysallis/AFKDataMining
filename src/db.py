@@ -183,6 +183,13 @@ def init_db() -> None:
                 selected   INTEGER NOT NULL DEFAULT 0,
                 scanned_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS horn_rally_attendance (
+                member_id  INTEGER NOT NULL REFERENCES members(id),
+                event_date TEXT NOT NULL,
+                scanned_at TEXT NOT NULL,
+                PRIMARY KEY (member_id, event_date)
+            );
         """)
         conn.commit()
 
@@ -1133,6 +1140,23 @@ def save_arcane_lab(entries: list[dict]) -> int:
                VALUES (?, ?, ?, ?, ?, ?)""",
             [(e["member_id"], e.get("rank"), e.get("difficulty"), e.get("floor"),
               e.get("points"), scanned_at) for e in entries])
+    return len(entries)
+
+
+def save_horn_rally_attendance(entries: list[dict], event_date: str | None = None) -> int:
+    """Adds each entry's member to the event date's attendance (UTC date of the
+    scan, one horn runs a single day). Never deletes: a later scan the same day
+    only adds newcomers and refreshes scanned_at, and earlier dates are history."""
+    now = _utcnow()
+    event_date = event_date or now.date().isoformat()
+    scanned_at = now.isoformat()
+    with _connect() as conn:
+        conn.executemany(
+            """INSERT INTO horn_rally_attendance (member_id, event_date, scanned_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(member_id, event_date) DO UPDATE SET scanned_at = excluded.scanned_at""",
+            [(e["member_id"], event_date, scanned_at) for e in entries])
+        conn.commit()
     return len(entries)
 
 

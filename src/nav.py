@@ -580,6 +580,66 @@ def navigate_to_clashfronts_signups(flow_attempts: int = 3) -> None:
     raise RuntimeError(f"Could not reach Clashfronts sign-ups after {flow_attempts} attempts.")
 
 
+class HornRallyNotActive(RuntimeError):
+    """Raised when the Events tab has no Horn Rally banner (no horn is open),
+    distinct from a nav failure so the mode can skip cleanly."""
+
+
+def _at_horn_rally_rankings(ocr_blocks) -> bool:
+    """Member Damage Rankings title sits at the very top of the list screen."""
+    from ocr import block_center
+    return any(block_center(box)[1] < 300 and "damage" in text.lower()
+               for box, text, _conf in ocr_blocks)
+
+
+def navigate_to_horn_rally_rankings(flow_attempts: int = 3) -> None:
+    """Navigate from any screen to the Horn Rally 'Member Damage Rankings' list.
+
+    Route: overview -> battle_modes_btn -> OCR-tap the 'Events' tab -> OCR-tap
+    the 'Horn Rally' featured banner -> OCR-tap 'Rankings' (top right). The
+    list is already guild-only, so there is no filter to apply. Raises
+    HornRallyNotActive when the banner is missing (no horn open)."""
+    from ocr import ocr_image
+    logging.info("Navigating to Horn Rally rankings.")
+
+    for attempt in range(1, flow_attempts + 1):
+        if not navigate_to_overview():
+            logging.warning("Overview not reached (flow attempt %d/%d).", attempt, flow_attempts)
+            continue
+
+        if not _tap_to_reach(
+            lambda s: find_template(s, _t("battle_modes_btn"), threshold=0.75),
+            _is_at_battle_modes, "battle_modes", fallback_xy=None,
+        ):
+            logging.warning("Battle Modes not reached, re-homing.")
+            continue
+
+        if not _ocr_tap_text(ocr_image, "Events", "battle_modes:events_tab", attempts=3):
+            logging.warning("'Events' tab not found (flow attempt %d), re-homing.", attempt)
+            continue
+        _wait_until_stable()
+
+        if not _ocr_tap_text(ocr_image, "Horn Rally", "events:horn_rally", attempts=3):
+            logging.info("Horn Rally banner not found on the Events tab.")
+            raise HornRallyNotActive()
+        _wait_until_stable()
+
+        if not _ocr_tap_text(ocr_image, "Rankings", "horn_rally:rankings", attempts=3):
+            logging.warning("'Rankings' button not found (flow attempt %d), re-homing.", attempt)
+            continue
+        _wait_until_stable()
+
+        if not _at_horn_rally_rankings(ocr_image(screenshot())):
+            logging.warning("Member Damage Rankings title not seen (flow attempt %d), re-homing.", attempt)
+            continue
+
+        logging.info("Arrived at Horn Rally rankings.")
+        return
+
+    cv2.imwrite(str(TEMPLATES_DIR.parent / "debug_nav_fail_horn_rally.png"), screenshot())
+    raise RuntimeError(f"Could not reach Horn Rally rankings after {flow_attempts} attempts.")
+
+
 def _tap_guild_mode_tab(ocr_image) -> bool:
     """Battle Modes opens on a 'Routines' tab; Guild Duel and Clashfronts live
     under the 'Guild Mode' tab (label wraps to two lines; confirmed live that

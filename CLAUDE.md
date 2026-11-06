@@ -60,7 +60,7 @@ ranks are not corrected; `get_missing_dream_realm_days` only looks for absent da
 | `src/capture_ids.py` | Standalone safety-net pass over the guild list for any member still missing an `ingame_id` after the main scan's `make_id_fallback_hook` already ran · unconditional early exit when nobody needs one · calls `mark_progress()` on real work now (didn't before — see ID-Assisted Name Resolution) |
 | `src/import_history.py` | One-time historical import script (10 snapshots, 10/10/2025–5/3/2026) |
 | `src/modes/common.py` | Shared vote plumbing for the ranking-mode scans (multi-frame consensus voting) · `RankRow.texts` collects any non-numeric text near a row beyond name/rank/points, including a second line under the name · `scroll_scan()`'s `on_stop` hook + `make_id_fallback_hook()` (see ID-Assisted Name Resolution) |
-| `src/modes/dream_realm.py`, `arena.py`, `afk_stages.py`, `supreme_arena.py`, `honor_duel.py`, `arcane_lab.py`, `guild_duel.py`, `guild_duel_damage.py` | Per-mode ranking scans · read every ranking card across many frames, resolve by majority vote · all but `guild_duel.py` and `guild_duel_damage.py` wired to `make_id_fallback_hook()` |
+| `src/modes/dream_realm.py`, `arena.py`, `afk_stages.py`, `supreme_arena.py`, `honor_duel.py`, `arcane_lab.py`, `guild_duel.py`, `guild_duel_damage.py`, `horn_rally.py` | Per-mode ranking scans · read every ranking card across many frames, resolve by majority vote · all but `guild_duel.py`, `guild_duel_damage.py` and `horn_rally.py` wired to `make_id_fallback_hook()` |
 | `src/add_guild_duel.py` | CLI to add/correct one Guild Duel row by hand, or `--missing` to list active members the scan didn't capture · same logic as the bot's `/guildduel` |
 | `src/modes/manual_scan.py` | Parses a user-submitted Supreme Arena screenshot (arbitrary resolution/aspect ratio) for off-server members; invoked by the bot's `/sa-manual` |
 | `src/modes/clashfronts.py` | Scans the Clashfronts "Manage Sign-Ups" roster (not a Rankings screen) · name + selected/unselected checkmark per row, full-list overwrite · detects and skips the post-signup deployment map |
@@ -454,6 +454,14 @@ Monday 00:00 UTC, no lag).
   than left mixed with daily partial reads.
 - `_is_our_guild()` per-row guild-tag filtering (see above) is unchanged and
   still applies on this screen.
+
+## Horn Rally attendance scan (`horn_rally`)
+
+- What: who showed up to a Horn Rally (a one-day guild event), nothing else. `--horn-rally`, bot toggle `SCAN_HORN_RALLY` (off by default). Table `horn_rally_attendance (member_id, event_date, scanned_at)`, PK (member_id, event_date): a row means present, absence is no row. `event_date` is the UTC date of the scan, so a same-day re-scan only adds newcomers (scanned_at refreshes) and later horns are new rows; nothing is ever deleted. Meant to feed participation reporting.
+- Route (`nav.navigate_to_horn_rally_rankings`): overview, Battle Modes, OCR-tap the `Events` tab, OCR-tap the `Horn Rally` featured banner, OCR-tap `Rankings` (top right), confirmed by a `damage` title block near the top ("Member Damage Rankings"). No banner means no horn is open: `HornRallyNotActive`, the mode prints `HORN_RALLY: ... Skipping.` and returns `skipped`. The list is already guild-only, so there is no filter step.
+- Parser (`modes/horn_rally._parse`): anchors each row on its `Total Damage` label and takes the name beside it, NOT `parse_rank_rows`, because the stylised rank-1 glyph is unreadable by OCR and a rank-keyed parser drops the top member. Labels outside y 750-1660 are ignored so a card cut by the podium or the bottom edge is read whole at the next stop. Rank and damage are never read.
+- Scroll: reuses `guild_duel_damage_scroll_down` and a settle region over the list (same card pitch as the merit list), `require_new=False`, `no_change_limit=3`, `max_scrolls=40`. First live run (2026-11-06): 80 of 80 names matched, 24 stops, about 3.8 min total. No ID fallback hook: unmatched names print `REVIEW_NAMES` and are not saved.
+- Tests: `test_horn_rally.py` (repo root, plain script, temp DB), parse cases use OCR blocks captured live.
 
 ## Weekend damage scan (`guild_duel_damage`)
 
