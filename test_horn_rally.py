@@ -12,7 +12,9 @@ import tempfile
 from pathlib import Path
 
 import db
-from modes.horn_rally import _parse
+from datetime import datetime
+
+from modes.horn_rally import _parse, event_date_for
 
 failures = 0
 total = 0
@@ -51,6 +53,17 @@ check("no damage values or ranks leak in as names", any(n in ("231B", "2", "4", 
 check("empty frame yields nothing", _parse(None, []), [])
 check("a row whose label is under the podium edge is not read",
       _parse(None, [block(945, 720, "Total Damage"), block(369, 732, "Halfcut")]), [])
+
+check("a scan during the Friday horn counts for that Friday",
+      event_date_for(datetime(2026, 11, 6, 22, 30)), "2026-11-06")
+check("a scan just after midnight UTC Saturday still counts for Friday",
+      event_date_for(datetime(2026, 11, 7, 0, 5)), "2026-11-06")
+check("a Sunday scan counts for the Friday before",
+      event_date_for(datetime(2026, 11, 8, 12, 0)), "2026-11-06")
+check("a Thursday scan counts for the previous Friday, not the coming one",
+      event_date_for(datetime(2026, 11, 12, 9, 0)), "2026-11-06")
+check("the next Friday starts a new date",
+      event_date_for(datetime(2026, 11, 13, 20, 0)), "2026-11-13")
 
 _tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 db.DB_PATH = Path(_tmp.name) / "test_guild.db"

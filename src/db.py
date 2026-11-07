@@ -1144,9 +1144,10 @@ def save_arcane_lab(entries: list[dict]) -> int:
 
 
 def save_horn_rally_attendance(entries: list[dict], event_date: str | None = None) -> int:
-    """Adds each entry's member to the event date's attendance (UTC date of the
-    scan, one horn runs a single day). Never deletes: a later scan the same day
-    only adds newcomers and refreshes scanned_at, and earlier dates are history."""
+    """Adds each entry's member to the event date's attendance (the horn's own
+    date, one horn runs a single day; defaults to the UTC date of the scan).
+    Never deletes: a later scan for the same date only adds newcomers and
+    refreshes scanned_at, and earlier dates are history."""
     now = _utcnow()
     event_date = event_date or now.date().isoformat()
     scanned_at = now.isoformat()

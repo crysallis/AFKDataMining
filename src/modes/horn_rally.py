@@ -4,8 +4,11 @@ Only presence matters (a member on the list took part), so rank and damage are
 never read. The list is guild-only already, so no filter is applied. Rows are
 anchored on their 'Total Damage' label instead of the rank number: the
 stylised rank-1 glyph is unreadable by OCR and would drop the top member.
-Attendance is keyed by the UTC date of the scan (a horn runs a single day):
-same-day re-scans add to that date, later dates are new history."""
+Attendance is keyed by the date of the horn, which always runs on a Friday and
+ends at 00:00 UTC Saturday: a scan on any later day (the list stays viewable)
+still counts for that Friday. Same-date re-scans add, later Fridays are new
+history."""
+from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 
 from db import init_db, _utcnow, save_horn_rally_attendance
@@ -26,6 +29,14 @@ LABEL_Y_RANGE = (750, 1660)
 LABEL_X_MIN = 800
 NAME_X_RANGE = (250, 800)
 NAME_LABEL_TOL = 45
+
+
+FRIDAY = 4
+
+
+def event_date_for(scan_time: datetime) -> str:
+    day = scan_time.date()
+    return (day - timedelta(days=(day.weekday() - FRIDAY) % 7)).isoformat()
 
 
 def _is_label(text: str) -> bool:
@@ -64,7 +75,7 @@ def scan() -> None:
     if not rows:
         print("HORN_RALLY: no members matched, nothing saved.")
         return "failed"
-    event_date = _utcnow().date().isoformat()
+    event_date = event_date_for(_utcnow())
     saved = save_horn_rally_attendance(rows, event_date)
     print(f"HORN_RALLY: saved {saved} attendees for {event_date} ({len(entries)} names read).")
     return "success"
