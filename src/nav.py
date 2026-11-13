@@ -137,16 +137,21 @@ def press_back(sleep: float = 0.8) -> None:
     time.sleep(sleep)
 
 
-def _wait_until_stable(timeout: float = 4.0, poll: float = 0.4) -> np.ndarray:
+def _wait_until_stable(timeout: float = 4.0, poll: float = 0.4, *,
+                       screenshot_fn=None, sleep_fn=None, clock_fn=None) -> np.ndarray:
     """Poll screenshots until the screen stops changing (load animation settles),
-    or `timeout` elapses. Returns the last screenshot. Replaces fixed sleeps so
-    variable load times don't cause false 'not found' results."""
-    prev = screenshot()
-    waited = 0.0
-    while waited < timeout:
-        time.sleep(poll)
-        waited += poll
-        cur = screenshot()
+    or `timeout` real seconds elapse. Returns the last screenshot. Replaces fixed
+    sleeps so variable load times don't cause false 'not found' results. The
+    timeout is wall-clock: it used to count only the poll sleeps, so a 4s timeout
+    on an animated screen ran about 10 polls of ~1.1s each (11 to 16s)."""
+    shot = screenshot_fn or screenshot
+    sleep = sleep_fn or time.sleep
+    clock = clock_fn or time.monotonic
+    start = clock()
+    prev = shot()
+    while clock() - start < timeout:
+        sleep(poll)
+        cur = shot()
         if not screen_changed(prev, cur):
             return cur
         prev = cur
