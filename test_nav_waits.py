@@ -211,6 +211,57 @@ for node in ast.walk(tree):
                 offenders.append(first.lineno)
 check("no bare _wait_until_stable() is directly followed by an _ocr_tap_text step", offenders, [])
 
+import inspect
+
+c = Clock()
+shot, state = moving_shots(c, 1.0)
+nav._wait_until_stable(screenshot_fn=shot, sleep_fn=c.sleep, clock_fn=c.now)
+check("the default stillness cap is about 8 real seconds", 8.0 <= c.now() <= 9.5, True)
+check("the default arrival cap of tap-to-reach is 10 seconds",
+      inspect.signature(nav._tap_to_reach).parameters["arrive_timeout"].default, 10.0)
+
+
+def run_midload():
+    script = [10, 50, 50, 50, 50, 60, 120]
+    state = {"i": 0}
+    taps = []
+    c = Clock()
+
+    def shot():
+        value = script[min(state["i"], len(script) - 1)]
+        state["i"] += 1
+        c.t += 1.0
+        return frame(value)
+
+    value_of = lambda s: int(s[0, 0, 0])
+    saved = (nav.screenshot, nav.tap, nav.time.sleep, nav.time.monotonic, nav.mark_progress, nav._dismiss_popup)
+    nav.screenshot = shot
+    nav.tap = lambda x, y: taps.append((x, y))
+    nav.time.sleep = c.sleep
+    nav.time.monotonic = c.now
+    nav.mark_progress = lambda: None
+    nav._dismiss_popup = lambda s: False
+    try:
+        result = nav._tap_to_reach(lambda s: (100, 200) if value_of(s) in (10, 60) else None,
+                                   lambda s: value_of(s) == 120, "test", None, attempts=3, arrive_timeout=2.0)
+    finally:
+        (nav.screenshot, nav.tap, nav.time.sleep, nav.time.monotonic,
+         nav.mark_progress, nav._dismiss_popup) = saved
+    return result, taps
+
+
+result, taps = run_midload()
+check("a load that outlasts the arrival cap is re-polled, not abandoned", result, True)
+check("the button is tapped again once the screen shows it", taps, [(100, 200), (100, 200)])
+
+banner_timeouts = []
+for node in ast.walk(tree):
+    if (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "_ocr_tap_text"
+            and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and node.args[1].value == "Horn Rally"):
+        banner_timeouts += [k.value.value for k in node.keywords if k.arg == "timeout"]
+check("the Horn Rally banner search waits at least 12s (a miss means 'not active')",
+      [t >= 12.0 for t in banner_timeouts], [True])
+
 if failures:
     print(f"\n{failures}/{total} cases failed.")
     sys.exit(1)

@@ -137,13 +137,15 @@ def press_back(sleep: float = 0.8) -> None:
     time.sleep(sleep)
 
 
-def _wait_until_stable(timeout: float = 4.0, poll: float = 0.4, *,
+def _wait_until_stable(timeout: float = 8.0, poll: float = 0.4, *,
                        screenshot_fn=None, sleep_fn=None, clock_fn=None) -> np.ndarray:
     """Poll screenshots until the screen stops changing (load animation settles),
     or `timeout` real seconds elapse. Returns the last screenshot. Replaces fixed
     sleeps so variable load times don't cause false 'not found' results. The
-    timeout is wall-clock: it used to count only the poll sleeps, so a 4s timeout
-    on an animated screen ran about 10 polls of ~1.1s each (11 to 16s)."""
+    timeout is wall-clock: it used to count only the poll sleeps, so the old 4s
+    default ran about 10 polls of ~1.1s each (11 to 16s) on an animated screen.
+    The default is 8s so callers that check once afterwards keep most of that
+    margin; a still screen still returns after two screenshots."""
     shot = screenshot_fn or screenshot
     sleep = sleep_fn or time.sleep
     clock = clock_fn or time.monotonic
@@ -232,7 +234,7 @@ def _dismiss_popup(screen: np.ndarray) -> bool:
 
 
 def _tap_to_reach(locate, is_there, label: str, fallback_xy, attempts: int = 5,
-                  arrive_timeout: float = 4.0) -> bool:
+                  arrive_timeout: float = 10.0) -> bool:
     """Tap toward a target screen, re-tapping until we get there.
 
     locate(screen)   -> (x, y) of the button to tap, or None
@@ -248,6 +250,14 @@ def _tap_to_reach(locate, is_there, label: str, fallback_xy, attempts: int = 5,
         if _dismiss_popup(screen):
             continue  # re-evaluate from a clean screen before tapping
         pos = locate(screen) or fallback_xy
+        if pos is None and attempt > 1:
+            screen, _ = _wait_until_arrived(lambda s: is_there(s) or locate(s) is not None,
+                                            timeout=arrive_timeout)
+            if is_there(screen):
+                logging.info("%s: reached while loading (attempt %d/%d).", label, attempt, attempts)
+                mark_progress()
+                return True
+            pos = locate(screen)
         if pos is None:
             logging.error("%s: no template match and no fallback XY — capture the template first.", label)
             return False
@@ -656,7 +666,7 @@ def navigate_to_horn_rally_rankings(flow_attempts: int = 3) -> None:
             logging.warning("'Events' tab not found (flow attempt %d), re-homing.", attempt)
             continue
 
-        if not _ocr_tap_text(ocr_image, "Horn Rally", "events:horn_rally", attempts=3, timeout=8.0):
+        if not _ocr_tap_text(ocr_image, "Horn Rally", "events:horn_rally", attempts=3, timeout=12.0):
             logging.info("Horn Rally banner not found on the Events tab.")
             raise HornRallyNotActive()
 
