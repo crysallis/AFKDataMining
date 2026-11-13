@@ -12,6 +12,7 @@ import numpy as np
 from device import screenshot, scroll_down, screen_changed, mark_progress, tap, back
 from nav import TEMPLATES_DIR, find_template_all
 from ocr import ocr_image, block_center, engine, get_engine_v5
+from modes.ocr_pipeline import OcrPipeline
 from db import (resolve_names, names_for_ids, RosterResolver, identity_key,
                 member_by_ingame_id, members_missing_ingame_id, set_ingame_id,
                 save_correction)
@@ -515,6 +516,7 @@ def scroll_scan(parse_fn, label: str, max_scrolls: int = MAX_SCROLLS,
     scan never ended before the scroll cap); None keeps the fixed pause and the
     whole-frame check."""
     all_observations: list[dict] = []
+    get_engine_v5()
 
     def _one_pass() -> None:
         rank_strip_cache.clear()
@@ -522,15 +524,19 @@ def scroll_scan(parse_fn, label: str, max_scrolls: int = MAX_SCROLLS,
         no_new = 0
         no_change = 0
         scrolls = 0
-        while scrolls < max_scrolls:
+        deferred = on_stop is None
+        pending = None
+        pipeline = OcrPipeline(lambda im: parse_fn(im, ocr_image(im)))
+
+        def collect(stop) -> bool:
+            """Take one stop's parsed frames, in capture order. Returns True when
+            the no-new-keys rule says the list has ended."""
+            nonlocal no_new
+            futures, stop_img = stop
             new = 0
-            last_img = None
             stop_entries: list[dict] = []
-            for f in range(max(1, frames_per_stop)):
-                if f:
-                    time.sleep(0.4)
-                last_img = screenshot()
-                frame_entries = parse_fn(last_img, ocr_image(last_img))
+            for future in futures:
+                frame_entries = future.result()
                 all_observations.extend(frame_entries)
                 stop_entries.extend(frame_entries)
                 for e in frame_entries:
@@ -543,34 +549,56 @@ def scroll_scan(parse_fn, label: str, max_scrolls: int = MAX_SCROLLS,
             if new:
                 mark_progress()
             if on_stop is not None and stop_entries:
-                on_stop(last_img, stop_entries)
+                on_stop(stop_img, stop_entries)
             if require_new:
                 if new == 0:
                     no_new += 1
-                    if no_new >= 5:
+                    return no_new >= 5
+                no_new = 0
+            return False
+
+        try:
+            while scrolls < max_scrolls:
+                if pending is not None:
+                    stop, pending = pending, None
+                    if collect(stop):
+                        break
+                futures = []
+                last_img = None
+                for f in range(max(1, frames_per_stop)):
+                    if f:
+                        time.sleep(0.4)
+                    last_img = screenshot()
+                    futures.append(pipeline.submit(last_img))
+                stop = (futures, last_img)
+                if deferred:
+                    pending = stop
+                elif collect(stop):
+                    break
+                (scroll_fn or scroll_down)()
+                scrolls += 1
+                if settle_region is None:
+                    time.sleep(1.2)
+                    curr_img = screenshot()
+                else:
+                    curr_img, settled = wait_until_settled(settle_region)
+                    if not settled:
+                        logging.warning("%s: screen still moving at the settle cap, reading anyway.", label)
+                if settle_region is None:
+                    changed = screen_changed(last_img, curr_img)
+                else:
+                    changed = screen_changed(last_img[settle_region], curr_img[settle_region])
+                if not changed:
+                    no_change += 1
+                    if no_change >= no_change_limit:
                         break
                 else:
-                    no_new = 0
-            (scroll_fn or scroll_down)()
-            scrolls += 1
-            if settle_region is None:
-                time.sleep(1.2)
-                curr_img = screenshot()
-            else:
-                curr_img, settled = wait_until_settled(settle_region)
-                if not settled:
-                    logging.warning("%s: screen still moving at the settle cap, reading anyway.", label)
-            if settle_region is None:
-                changed = screen_changed(last_img, curr_img)
-            else:
-                changed = screen_changed(last_img[settle_region], curr_img[settle_region])
-            if not changed:
-                no_change += 1
-                if no_change >= no_change_limit:
-                    break
-            else:
-                no_change = 0
-                mark_progress()
+                    no_change = 0
+                    mark_progress()
+            if pending is not None:
+                collect(pending)
+        finally:
+            pipeline.close()
         if scrolls >= max_scrolls:
             logging.warning("%s: hit scroll limit (%d).", label, max_scrolls)
 
