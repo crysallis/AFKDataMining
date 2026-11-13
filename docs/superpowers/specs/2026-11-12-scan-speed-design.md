@@ -211,9 +211,17 @@ every mode, which the `on_stop` hook prevents.
 
 | Run | Old code | New code | Entries |
 |---|---|---|---|
-| Arena (hooked, 11 stops) | 181.5s | 121.8s (about 33% faster) | identical, 26 for 26 |
+| Arena (hooked, 11 stops) | 181.5s, 161.6s | 121.8s before the review fix pass, 135.5s after it | first new run identical to old; the second differs by 4 entries, 3 of them the same live churn two old runs show against each other; Lilith's points were missing in that run and read 2111 in the other three (unresolved) |
 | Horn Rally (no hook, 3 to 5 names) | 64.3s, 72.0s | 45.6s | list grew during the runs; each later run is a superset with identical shared entries |
 
 - The Arena gain came from changes 1 and 2 and the partial overlap in hooked modes. Change 3 did not fire: Arena's winner podium is on screen on every frame (y about 488 to 531), so the rule "recompute while a podium is detected" bypasses the cache every time.
 - Relaxing that rule is an accuracy decision for Daniel, not a free win. `test_rank_scan.py` on a fresh Arena list read rank #1 by OCR on 11 of 20 frames and used the template fallback for the other 9.
 - No emulator run of Guild Duel (the largest expected beneficiary, about 1000s per scan) was done; it can be forced with `capture_entries.py guild_duel --force` when there is time for two roughly 17 minute runs.
+
+### Open items after the review fix pass
+
+- Arena time: old 181.5s and 161.6s (the old code itself varies by about 20s), new 121.8s and 135.5s. Call it roughly 20 to 30% faster, from a handful of runs.
+- Live ranking data moves between any two runs (ranks and points on a live Arena list), so exact equality is not a fair test on live lists. Two OLD-code runs differ from each other by 4 entries.
+- Lilith's `points` was missing in one of two new-code runs. Sulzak's is missing in every run, old and new. One missing read in one run cannot separate a flaky read from a regression; two more new-code runs were blocked by a game freeze.
+- Not yet run live with the new navigation: Guild Duel Battle Report and Merit Rankings, Clashfronts, Dream Realm with two or more days (re-entry), Supreme Arena, AFK Stages. Run each once before merging.
+- The game freezes sometimes (identical frames, taps and Back ignored); a restart is the only fix.
