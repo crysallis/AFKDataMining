@@ -144,7 +144,11 @@ def parse_rank_rows(img, ocr_results: list, card_tol: int = 85,
     # member whose actual rank is 31.
     _seen_ranks: set[int] = set()
     column_ranks: dict[int, int] = {}
-    for sy, rv in _scan_rank_column(img, y_min=0):
+    hits = None if _podium_y else rank_strip_cache.lookup(img)
+    if hits is None:
+        hits = _scan_rank_column(img, y_min=0)
+        rank_strip_cache.store(img, hits)
+    for sy, rv in hits:
         if sy < col_y_min:
             continue
         if rv not in _seen_ranks:
@@ -261,6 +265,40 @@ def parse_rank_rows(img, ocr_results: list, card_tol: int = 85,
 
 
 _clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(4, 4))
+
+
+class RankStripCache:
+    """Remembers the rank-column hits of the last frame so the frames of one scroll
+    stop share a single strip OCR. A frame reuses the hits only when its rank strip
+    (x 40 to 150, the same band _scan_rank_column reads) is the same size and has at
+    most `max_changed_px` pixels that moved by more than `pixel_delta`. A scroll, a
+    changed digit or an animated podium all exceed that, so they read fresh."""
+
+    def __init__(self, pixel_delta: int = 30, max_changed_px: int = 200):
+        self.pixel_delta = pixel_delta
+        self.max_changed_px = max_changed_px
+        self._strip = None
+        self._hits = None
+
+    def lookup(self, img) -> list[tuple[int, int]] | None:
+        if self._strip is None:
+            return None
+        strip = img[:, 40:150]
+        if strip.shape != self._strip.shape:
+            return None
+        changed = np.count_nonzero(cv2.absdiff(strip, self._strip).max(axis=2) > self.pixel_delta)
+        return list(self._hits) if changed <= self.max_changed_px else None
+
+    def store(self, img, hits: list[tuple[int, int]]) -> None:
+        self._strip = img[:, 40:150].copy()
+        self._hits = list(hits)
+
+    def clear(self) -> None:
+        self._strip = None
+        self._hits = None
+
+
+rank_strip_cache = RankStripCache()
 
 
 def _scan_rank_column(img, y_min: int = 0) -> list[tuple[int, int]]:
@@ -479,6 +517,7 @@ def scroll_scan(parse_fn, label: str, max_scrolls: int = MAX_SCROLLS,
     all_observations: list[dict] = []
 
     def _one_pass() -> None:
+        rank_strip_cache.clear()
         seen_keys: set = set()
         no_new = 0
         no_change = 0
