@@ -123,6 +123,10 @@ AFKDataMining/
         templates/          Reference PNG files for template matching.
     test_rank_scan.py       Stress tester: takes N live ADB frames, reports rank #1
                             detection rate split OCR vs template match.
+    test_nav_waits.py       Navigation wait helpers (real clock, arrival wait, OCR tap timeout).
+    test_ocr_pipeline.py    scroll_scan background OCR worker (ordering, errors, overlap).
+    test_rank_strip_cache.py  Rank-strip reuse within a scroll stop.
+    ocr_lab/capture_entries.py, diff_entries.py  Live old-vs-new scan comparison.
     guild.db                SQLite database (shared with MeerBot).
     requirements.txt        Python dependencies.
 ```

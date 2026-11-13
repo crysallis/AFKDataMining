@@ -206,3 +206,14 @@ every mode, which the `on_stop` hook prevents.
   proposed here.
 - PP-OCRv6 (single-source report, unverified) and DirectML are not pursued: after change 1
   OCR is mostly off the critical path.
+
+## Measured results (2026-11-12, live emulator, one pair of runs each)
+
+| Run | Old code | New code | Entries |
+|---|---|---|---|
+| Arena (hooked, 11 stops) | 181.5s | 121.8s (about 33% faster) | identical, 26 for 26 |
+| Horn Rally (no hook, 3 to 5 names) | 64.3s, 72.0s | 45.6s | list grew during the runs; each later run is a superset with identical shared entries |
+
+- The Arena gain came from changes 1 and 2 and the partial overlap in hooked modes. Change 3 did not fire: Arena's winner podium is on screen on every frame (y about 488 to 531), so the rule "recompute while a podium is detected" bypasses the cache every time.
+- Relaxing that rule is an accuracy decision for Daniel, not a free win. `test_rank_scan.py` on a fresh Arena list read rank #1 by OCR on 11 of 20 frames and used the template fallback for the other 9.
+- No emulator run of Guild Duel (the largest expected beneficiary, about 1000s per scan) was done; it can be forced with `capture_entries.py guild_duel --force` when there is time for two roughly 17 minute runs.
