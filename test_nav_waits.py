@@ -148,6 +148,69 @@ result, taps, progress, shots = run_tap_to_reach(at_value(9999), lambda n: frame
 check("target never arrives: tap-to-reach returns False after its attempts", (result, len(taps)), (False, 2))
 check("target never arrives: no progress credited", len(progress), 0)
 
+TARGET_BOX = [[100, 200], [200, 200], [200, 240], [100, 240]]
+
+
+def run_ocr_tap(appears_on_call, **kwargs):
+    c = Clock()
+    taps = []
+    state = {"ocr": 0}
+
+    def ocr_fn(img):
+        state["ocr"] += 1
+        if state["ocr"] >= appears_on_call:
+            return [(TARGET_BOX, "Horn Rally", 0.9)]
+        return []
+
+    def shot():
+        c.t += 0.7
+        return frame(10)
+
+    saved = (nav.screenshot, nav.tap, nav.time.sleep, nav.time.monotonic)
+    nav.screenshot = shot
+    nav.tap = lambda x, y: taps.append((x, y))
+    nav.time.sleep = c.sleep
+    nav.time.monotonic = c.now
+    try:
+        result = nav._ocr_tap_text(ocr_fn, "Horn Rally", "test", **kwargs)
+    finally:
+        nav.screenshot, nav.tap, nav.time.sleep, nav.time.monotonic = saved
+    return result, taps, state["ocr"], c.now()
+
+
+result, taps, ocr_calls, elapsed = run_ocr_tap(4, timeout=8.0)
+check("timeout mode keeps polling until the target shows and taps its center", (result, taps), (True, [(150, 220)]))
+check("timeout mode took exactly the OCR calls needed", ocr_calls, 4)
+
+result, taps, ocr_calls, elapsed = run_ocr_tap(999, timeout=2.0)
+check("timeout mode gives up when the target never shows", (result, taps), (False, []))
+check("timeout mode is bounded by the timeout plus one try", elapsed <= 3.5, True)
+
+result, taps, ocr_calls, elapsed = run_ocr_tap(999, attempts=3)
+check("without a timeout the attempt count still rules (3 OCR calls, False)", (result, ocr_calls), (False, 3))
+
+import ast
+
+tree = ast.parse(open("src/nav.py", encoding="utf-8").read())
+
+
+def calls_named(node, name):
+    return any(isinstance(n, ast.Call) and getattr(n.func, "id", None) == name for n in ast.walk(node))
+
+
+offenders = []
+for node in ast.walk(tree):
+    for field in ("body", "orelse", "finalbody"):
+        stmts = getattr(node, field, None)
+        if not isinstance(stmts, list):
+            continue
+        for first, second in zip(stmts, stmts[1:]):
+            if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Call)
+                    and getattr(first.value.func, "id", None) == "_wait_until_stable"
+                    and calls_named(second, "_ocr_tap_text")):
+                offenders.append(first.lineno)
+check("no bare _wait_until_stable() is directly followed by an _ocr_tap_text step", offenders, [])
+
 if failures:
     print(f"\n{failures}/{total} cases failed.")
     sys.exit(1)

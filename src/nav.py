@@ -406,12 +406,18 @@ def _ocr_tap_text(
     threshold: float = 0.75,
     attempts: int = 5,
     scroll_between: bool = False,
+    timeout: float | None = None,
 ) -> bool:
     """OCR the screen, find a text block matching target (case-insensitive,
     fuzzy-tolerant), and tap it. Retries up to `attempts` times; optionally
-    scrolls down between tries to reveal off-screen labels."""
+    scrolls down between tries to reveal off-screen labels. With `timeout` set it
+    instead keeps retrying (0.3s apart) until the target shows or `timeout` real
+    seconds pass, which lets it double as the wait for a screen to arrive."""
     from device import scroll_down
-    for attempt in range(1, attempts + 1):
+    deadline = None if timeout is None else time.monotonic() + timeout
+    attempt = 0
+    while True:
+        attempt += 1
         for box, text, _conf in ocr_fn(screenshot()):
             from ocr import block_center
             cx, cy = block_center(box)
@@ -421,13 +427,20 @@ def _ocr_tap_text(
                 logging.info("%s: tapped '%s' (matched '%s', ratio=%.2f, attempt %d).",
                              label, text.strip(), target, ratio, attempt)
                 return True
-        if attempt < attempts:
-            if scroll_between:
-                scroll_down()
-                time.sleep(1.0)
-            else:
-                time.sleep(0.5)
-    logging.warning("%s: text '%s' not found after %d attempts.", label, target, attempts)
+        if deadline is None:
+            if attempt >= attempts:
+                break
+        elif time.monotonic() >= deadline:
+            break
+        if scroll_between:
+            scroll_down()
+            time.sleep(1.0)
+        else:
+            time.sleep(0.5 if deadline is None else 0.3)
+    if deadline is None:
+        logging.warning("%s: text '%s' not found after %d attempts.", label, target, attempts)
+    else:
+        logging.warning("%s: text '%s' not found after %.0fs.", label, target, timeout)
     return False
 
 
@@ -587,13 +600,11 @@ def navigate_to_clashfronts_signups(flow_attempts: int = 3) -> None:
             raise ClashfrontsNotActive(
                 f"Clashfronts card not found on Battle Modes after a full scroll search "
                 f"(flow attempt {attempt}/{flow_attempts}) -- event likely not active this cycle.")
-        _wait_until_stable()
-
         # OCR reads the wrapped two-line button ('Manage Sign-' / 'Ups') as
         # 'ManageSign' + 'Ups' in separate blocks -- 'Manage' alone only
         # scores 0.75 against 'managesign' (below the 0.82 match threshold),
         # so target the actual glued fragment that appears on screen.
-        if not _ocr_tap_text(ocr_image, "ManageSign", "clashfronts:manage_btn", attempts=3):
+        if not _ocr_tap_text(ocr_image, "ManageSign", "clashfronts:manage_btn", attempts=3, timeout=8.0):
             if _on_clashfronts_deploy_screen():
                 raise ClashfrontsDeployScreen("Clashfronts sign-ups closed (deployment screen).")
             logging.warning("'Manage' button not found (flow attempt %d), re-homing.", attempt)
@@ -644,14 +655,12 @@ def navigate_to_horn_rally_rankings(flow_attempts: int = 3) -> None:
         if not _ocr_tap_text(ocr_image, "Events", "battle_modes:events_tab", attempts=3):
             logging.warning("'Events' tab not found (flow attempt %d), re-homing.", attempt)
             continue
-        _wait_until_stable()
 
-        if not _ocr_tap_text(ocr_image, "Horn Rally", "events:horn_rally", attempts=3):
+        if not _ocr_tap_text(ocr_image, "Horn Rally", "events:horn_rally", attempts=3, timeout=8.0):
             logging.info("Horn Rally banner not found on the Events tab.")
             raise HornRallyNotActive()
-        _wait_until_stable()
 
-        if not _ocr_tap_text(ocr_image, "Rankings", "horn_rally:rankings", attempts=3):
+        if not _ocr_tap_text(ocr_image, "Rankings", "horn_rally:rankings", attempts=3, timeout=8.0):
             logging.warning("'Rankings' button not found (flow attempt %d), re-homing.", attempt)
             continue
         _wait_until_stable()
@@ -736,14 +745,13 @@ def navigate_to_guild_duel_battle_report(flow_attempts: int = 3) -> None:
         if not _ocr_tap_text(ocr_image, "Elite Duelers", "guild_duel:elite_duelers_tab", attempts=4):
             logging.warning("'Elite Duelers' tab not found (flow attempt %d), re-homing.", attempt)
             continue
-        _wait_until_stable()
 
         # OCR reads the wrapped two-line button ('Battle' / 'Report') as two
         # separate blocks (confirmed live) -- 'Battle Report' as one string
         # only scores 0.63 against either fragment alone, well below the 0.82
         # match threshold, same class of issue as Clashfronts' 'ManageSign'
         # split. Target the single-word fragment that's actually on screen.
-        if not _ocr_tap_text(ocr_image, "Battle", "guild_duel:battle_report", attempts=4):
+        if not _ocr_tap_text(ocr_image, "Battle", "guild_duel:battle_report", attempts=4, timeout=8.0):
             logging.warning("'Battle Report' button not found (flow attempt %d), re-homing.", attempt)
             continue
         _wait_until_stable()
@@ -782,9 +790,8 @@ def navigate_to_guild_duel_merit_rankings(flow_attempts: int = 3) -> None:
         if not _ocr_tap_text(ocr_image, "Guild Duel", "guild_duel:hall_sign", attempts=3):
             logging.warning("Guild Duel sign not found (flow attempt %d), re-homing.", attempt)
             continue
-        _wait_until_stable()
 
-        if not _ocr_tap_text(ocr_image, "Details", "guild_duel:merit_details", attempts=4):
+        if not _ocr_tap_text(ocr_image, "Details", "guild_duel:merit_details", attempts=4, timeout=8.0):
             logging.warning("'Details' button not found (flow attempt %d), re-homing.", attempt)
             continue
         _wait_until_stable()
@@ -813,9 +820,8 @@ def apply_guild_filter() -> bool:
         return False
     logging.info("Setting filter to Guild Members: filter icon at %s, tapping.", pos)
     tap(*pos)
-    _wait_until_stable()
 
-    if not _ocr_tap_text(ocr_image, "Guild Members", "guild_filter_option", attempts=4):
+    if not _ocr_tap_text(ocr_image, "Guild Members", "guild_filter_option", attempts=4, timeout=8.0):
         logging.error("'Guild Members' option not found in filter popup.")
         cv2.imwrite(str(TEMPLATES_DIR.parent / "debug_filter_fail.png"), screenshot())
         return False
