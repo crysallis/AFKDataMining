@@ -158,6 +158,26 @@ def _wait_until_stable(timeout: float = 4.0, poll: float = 0.4, *,
     return prev
 
 
+def _wait_until_arrived(is_there, timeout: float = 4.0, poll: float = 0.3, *,
+                        screenshot_fn=None, sleep_fn=None, clock_fn=None) -> tuple[np.ndarray, bool]:
+    """Poll screenshots until is_there(screen) is true, returning (screen, True) the
+    moment it is, or (last screen, False) once `timeout` real seconds have passed.
+    Always takes at least one screenshot. Unlike _wait_until_stable it does not
+    need the screen to stop moving, so an animated screen cannot burn the cap."""
+    shot = screenshot_fn or screenshot
+    sleep = sleep_fn or time.sleep
+    clock = clock_fn or time.monotonic
+    start = clock()
+    screen = shot()
+    while True:
+        if is_there(screen):
+            return screen, True
+        if clock() - start >= timeout:
+            return screen, False
+        sleep(poll)
+        screen = shot()
+
+
 def _find_exit_popup(screen: np.ndarray) -> tuple[int, int] | None:
     """Locate the 'Exit game?' dialog's dismiss (No/stay) button.
 
@@ -211,13 +231,15 @@ def _dismiss_popup(screen: np.ndarray) -> bool:
     return False
 
 
-def _tap_to_reach(locate, is_there, label: str, fallback_xy, attempts: int = 5) -> bool:
+def _tap_to_reach(locate, is_there, label: str, fallback_xy, attempts: int = 5,
+                  arrive_timeout: float = 4.0) -> bool:
     """Tap toward a target screen, re-tapping until we get there.
 
     locate(screen)   -> (x, y) of the button to tap, or None
     is_there(screen) -> True once we've arrived
     Handles: popups (dismiss first), taps that don't register (screen unchanged),
-    and slow page loads (waits for the screen to settle after each tap).
+    and slow page loads (polls for the target for up to `arrive_timeout` seconds
+    after each tap, stopping the moment it shows).
     """
     for attempt in range(1, attempts + 1):
         screen = screenshot()
@@ -231,8 +253,8 @@ def _tap_to_reach(locate, is_there, label: str, fallback_xy, attempts: int = 5) 
             return False
         before = screen
         tap(*pos)
-        after = _wait_until_stable()
-        if is_there(after):
+        after, arrived = _wait_until_arrived(is_there, timeout=arrive_timeout)
+        if arrived:
             logging.info("%s: tapped %s, reached (attempt %d/%d).", label, pos, attempt, attempts)
             mark_progress()
             return True

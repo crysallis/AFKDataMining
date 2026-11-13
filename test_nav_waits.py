@@ -81,6 +81,73 @@ finally:
     nav.screenshot, nav.time.sleep = saved
 check("default hooks resolve at call time (existing call sites keep working)", int(result[0, 0, 0]), 99)
 
+class CountingClock(Clock):
+    def __init__(self):
+        super().__init__()
+        self.sleeps = 0
+
+    def sleep(self, s):
+        self.sleeps += 1
+        super().sleep(s)
+
+
+def at_value(target):
+    return lambda s: int(s[0, 0, 0]) == target
+
+
+c = CountingClock()
+shot, state = moving_shots(c, 0.5)
+got, arrived = nav._wait_until_arrived(at_value(120), screenshot_fn=shot, sleep_fn=c.sleep, clock_fn=c.now)
+check("arrival wait returns the frame where the target showed", (int(got[0, 0, 0]), arrived), (120, True))
+check("arrival wait stops polling at the third screenshot", (state["n"], c.sleeps), (3, 2))
+
+c = CountingClock()
+shot, state = still_shots(c, 0.5, value=120)
+got, arrived = nav._wait_until_arrived(at_value(120), screenshot_fn=shot, sleep_fn=c.sleep, clock_fn=c.now)
+check("already there: one screenshot, no sleep", (arrived, state["n"], c.sleeps), (True, 1, 0))
+
+c = CountingClock()
+shot, state = moving_shots(c, 1.0)
+got, arrived = nav._wait_until_arrived(at_value(9999), timeout=4.0, poll=0.3,
+                                       screenshot_fn=shot, sleep_fn=c.sleep, clock_fn=c.now)
+check("never arrives: gives up with (last frame, False)", (int(got[0, 0, 0]), arrived), ((state["n"] * 40) % 250, False))
+check("never arrives: bounded by the cap plus one poll and one screenshot", c.now() <= 5.5, True)
+
+
+def run_tap_to_reach(is_there, shots_after_tap, **kwargs):
+    taps, progress = [], []
+    state = {"tapped": False, "after": 0, "shots": 0}
+
+    def shot():
+        state["shots"] += 1
+        if not state["tapped"]:
+            return frame(10)
+        state["after"] += 1
+        return shots_after_tap(state["after"])
+
+    saved = (nav.screenshot, nav.tap, nav.time.sleep, nav.mark_progress, nav._dismiss_popup)
+    nav.screenshot = shot
+    nav.tap = lambda x, y: (taps.append((x, y)), state.__setitem__("tapped", True))
+    nav.time.sleep = lambda s: None
+    nav.mark_progress = lambda: progress.append(1)
+    nav._dismiss_popup = lambda s: False
+    try:
+        result = nav._tap_to_reach(lambda s: (100, 200), is_there, "test", None, **kwargs)
+    finally:
+        nav.screenshot, nav.tap, nav.time.sleep, nav.mark_progress, nav._dismiss_popup = saved
+    return result, taps, progress, state["shots"]
+
+
+result, taps, progress, shots = run_tap_to_reach(at_value(120), lambda n: frame(n * 40))
+check("tap-to-reach returns True on an animated screen that arrives", result, True)
+check("tap-to-reach tapped the located point once", taps, [(100, 200)])
+check("tap-to-reach credits progress once", len(progress), 1)
+check("tap-to-reach did not wait for stillness (1 before + 3 polling screenshots)", shots, 4)
+
+result, taps, progress, shots = run_tap_to_reach(at_value(9999), lambda n: frame(10), attempts=2, arrive_timeout=0.0)
+check("target never arrives: tap-to-reach returns False after its attempts", (result, len(taps)), (False, 2))
+check("target never arrives: no progress credited", len(progress), 0)
+
 if failures:
     print(f"\n{failures}/{total} cases failed.")
     sys.exit(1)
