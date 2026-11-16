@@ -63,7 +63,6 @@ ranks are not corrected; `get_missing_dream_realm_days` only looks for absent da
 | `src/modes/ocr_pipeline.py` | `OcrPipeline`: one background worker that runs OCR and parsing of captured frames in submission order · only one thread ever uses the OCR engines · `close()` waits for the running job and cancels queued ones |
 | `src/modes/dream_realm.py`, `arena.py`, `afk_stages.py`, `supreme_arena.py`, `honor_duel.py`, `arcane_lab.py`, `guild_duel.py`, `guild_duel_damage.py`, `horn_rally.py` | Per-mode ranking scans · read every ranking card across many frames, resolve by majority vote · all but `guild_duel.py`, `guild_duel_damage.py` and `horn_rally.py` wired to `make_id_fallback_hook()` |
 | `src/add_guild_duel.py` | CLI to add/correct one Guild Duel row by hand, or `--missing` to list active members the scan didn't capture · same logic as the bot's `/guildduel` |
-| `src/modes/manual_scan.py` | Parses a user-submitted Supreme Arena screenshot (arbitrary resolution/aspect ratio) for off-server members; invoked by the bot's `/sa-manual` |
 | `src/modes/clashfronts.py` | Scans the Clashfronts "Manage Sign-Ups" roster (not a Rankings screen) · name + selected/unselected checkmark per row, full-list overwrite · detects and skips the post-signup deployment map |
 | `src/templates/` | OpenCV template images · must be captured via ADB |
 
@@ -223,31 +222,6 @@ Design `docs/superpowers/specs/2026-11-12-scan-speed-design.md`, plan `docs/supe
 - **Background OCR only fully helps modes without an `on_stop` hook** (Guild Duel, Guild Duel Damage, Horn Rally, Clashfronts). Hooked modes (Guild, Arena, Supreme Arena, Dream Realm, AFK Stages, Honor Duel, Arcane Lab) need parsed names before they scroll, so only frame 1's parse overlaps frame 2's capture.
 - **Live A/B harness gotchas:** `scroll_to_top` cannot reach the top of a list, leave the screen and go back in to get a fresh top. Run it with `PYTHONIOENCODING=utf-8` or a log line with an arrow fails to print. The game freezes sometimes (frames identical, taps and Back ignored, process alive), which needs a restart, not a nav fix.
 - **Adjacent finding, not built:** `make_id_fallback_hook` runs `ocr_image(stop_img)` again on a frame `scroll_scan` already read, about 0.4 to 0.5s per tapped name.
-
-## Manual Scan (off-server members)
-Some guild members play on a different server/district and never appear in the
-live scan's guild-filtered ranking list. `/sa-manual` in the bot lets any member
-submit a Supreme Arena screenshot (any resolution/aspect ratio — phone
-screenshots, not ADB captures) and have it parsed the same way.
-
-- `src/modes/manual_scan.py` · standalone entrypoint (`python -m modes.manual_scan <image_path>`),
-  not part of `scraper.py`'s ADB-driven CLI. No BlueStacks/ADB dependency.
-- `parse_manual_rows()` anchors purely on relative OCR-block geometry (nearest
-  rank-digit block to each name block; podium excluded via the same wide-x-spread
-  heuristic `parse_rank_rows` uses) — no fixed pixel constants, unlike the live
-  scanner's `_scan_rank_column` (tuned to BlueStacks' 1080-wide captures, and
-  confirmed to silently return zero rows on a wider/letterboxed image).
-  Verified against a 1080x2404 and a letterboxed 2560x1440 (partial Traditional
-  Chinese UI) screenshot — do not merge this logic back into `parse_rank_rows`.
-- Unmatched names are reported (`MANUAL_REVIEW:` stdout line) but never written —
-  membership/creation still belongs to the roster scan, same rule as
-  `resolve_entries()`. Bot pings crysallis in `COMMAND_LOG_CHANNEL_ID` with the
-  image when any name needs review.
-- `save_supreme_arena(entries, force=True)` bypasses the live scan's Mon/Tue +
-  once-per-day gate, writing to `current_supreme_period()` (the period-key
-  math alone, refactored out of `get_supreme_period()`) regardless of weekday.
-  `INSERT OR REPLACE` on `(member_id, period_start)` means a manual write and a
-  same-day live scan never conflict or suppress each other — last write wins.
 
 ## Clashfronts (sign-up/selection tracking)
 New guild event (recurring, ~3 weeks apart, exact cadence still unclear).
