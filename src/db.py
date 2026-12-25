@@ -488,9 +488,80 @@ def member_by_ingame_id(ingame_id: int) -> int | None:
     match that OCR garbled this round."""
     with _connect() as conn:
         row = conn.execute(
-            "SELECT id FROM members WHERE ingame_id = ?", (ingame_id,)
+            "SELECT id FROM members WHERE ingame_id = ? ORDER BY pending, id", (ingame_id,)
         ).fetchone()
     return row["id"] if row else None
+
+
+def snapshot_member_count(snapshot_id: int) -> int:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT member_count FROM snapshots WHERE id = ?", (snapshot_id,)
+        ).fetchone()["member_count"]
+
+
+def fold_new_pending_into(pending_id: int, owner_id: int) -> str | None:
+    """Fold a pending row created by THIS scan into the member who owns its in-game
+    ID (the ID capture read 'Ash谐' and got Ash's ID). Such a row exists only in
+    members + one member_snapshots row, so this is a narrow merge, not the bot's
+    mergeMembers: the snapshot row moves to the owner (or is dropped when the owner
+    was also read), the misread is saved as a correction, the duplicate is deleted.
+    Returns the owner's name, or None when the row is not a fresh pending row."""
+    with _connect() as conn:
+        dup = conn.execute(
+            "SELECT ingame_name, pending, first_seen, last_scanned_at FROM members WHERE id = ?",
+            (pending_id,),
+        ).fetchone()
+        owner = conn.execute(
+            "SELECT ingame_name, last_scanned_at FROM members WHERE id = ? AND pending = 0",
+            (owner_id,),
+        ).fetchone()
+        if (not dup or not owner or pending_id == owner_id or dup["pending"] != 1
+                or dup["first_seen"] != dup["last_scanned_at"]):
+            return None
+        # Snapshots are one row per week, overwritten per scan: an owner row in the
+        # same snapshot is from THIS scan only if the owner was read this scan too;
+        # otherwise it is an older read this week and the fresh misread row wins.
+        owner_read_now = owner["last_scanned_at"] == dup["last_scanned_at"]
+        snaps = conn.execute(
+            "SELECT snapshot_id FROM member_snapshots WHERE member_id = ?", (pending_id,)
+        ).fetchall()
+        for s in snaps:
+            sid = s["snapshot_id"]
+            taken = conn.execute(
+                "SELECT 1 FROM member_snapshots WHERE snapshot_id = ? AND member_id = ?",
+                (sid, owner_id),
+            ).fetchone()
+            if taken and owner_read_now:
+                conn.execute(
+                    "DELETE FROM member_snapshots WHERE snapshot_id = ? AND member_id = ?",
+                    (sid, pending_id),
+                )
+            else:
+                if taken:
+                    conn.execute(
+                        "DELETE FROM member_snapshots WHERE snapshot_id = ? AND member_id = ?",
+                        (sid, owner_id),
+                    )
+                conn.execute(
+                    "UPDATE member_snapshots SET member_id = ?, name = ? WHERE snapshot_id = ? AND member_id = ?",
+                    (owner_id, owner["ingame_name"], sid, pending_id),
+                )
+            conn.execute(
+                "UPDATE snapshots SET member_count = (SELECT COUNT(DISTINCT member_id) "
+                "FROM member_snapshots WHERE snapshot_id = ?) WHERE id = ?",
+                (sid, sid),
+            )
+        conn.execute(
+            "UPDATE members SET active = 1, last_scanned_at = ? WHERE id = ?",
+            (dup["last_scanned_at"], owner_id),
+        )
+        conn.execute("DELETE FROM members WHERE id = ?", (pending_id,))
+        conn.execute(
+            "INSERT OR REPLACE INTO name_corrections (ocr_name, correct_name, source) VALUES (?, ?, 'ingame_id')",
+            (dup["ingame_name"].lower(), owner["ingame_name"]),
+        )
+    return owner["ingame_name"]
 
 
 def members_missing_ingame_id(member_ids: list[int]) -> set[int]:
@@ -572,10 +643,19 @@ _NAME_CHAR_RE = re.compile(
 _TOKEN_SPLIT_RE = re.compile(r"[\s「-】\[\]()<>]+")
 
 
+# The crown badge after every guild-list name OCRs as ONE random CJK/kana glyph glued
+# on with no delimiter ('Ash谐', 'Ash逝'), a different one each read. No real roster
+# name ends in Latin/Cyrillic + a single such glyph, so that glyph is dropped.
+_BADGE_GLYPH_RE = re.compile(r"^(.*[a-z0-9Ѐ-ӿ]{2})[一-鿿㐀-䶿぀-ヿ가-힯]$")
+
+
 def _clean_token(tok: str) -> str:
     """Keep only name-script letters/digits in a token, lowercased · drops symbols
-    in place (so 'sc∅rpi∅n175' → 'scrpin175' rather than splitting on the ∅)."""
-    return "".join(ch for ch in _NAME_CHAR_RE.findall(tok.lower()))
+    in place (so 'sc∅rpi∅n175' → 'scrpin175' rather than splitting on the ∅), then
+    the trailing badge glyph ('ash谐' → 'ash')."""
+    cleaned = "".join(ch for ch in _NAME_CHAR_RE.findall(tok.lower()))
+    m = _BADGE_GLYPH_RE.match(cleaned)
+    return m.group(1) if m else cleaned
 
 
 def _normalize_core(name: str) -> str:

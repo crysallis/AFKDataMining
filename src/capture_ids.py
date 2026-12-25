@@ -3,7 +3,8 @@ import time
 
 from device import screenshot, scroll_down, scroll_to_top, screen_changed, tap, back, mark_progress
 from parser import parse_member_anchors
-from db import members_needing_ingame_id, set_ingame_id, make_roster_resolver
+from db import (members_needing_ingame_id, set_ingame_id, make_roster_resolver,
+                member_by_ingame_id, fold_new_pending_into)
 from ocr import ocr_image as _ocr
 
 # "User ID: 18939236" in the profile popup. \D* skips the label/colon so the
@@ -25,15 +26,18 @@ def _read_user_id(img) -> int | None:
     return None
 
 
-def capture_ingame_ids(max_scrolls: int = 150) -> int:
+def capture_ingame_ids(max_scrolls: int = 150) -> set[str]:
     """Second pass over the guild list: for every member with no stored in-game
     User ID, tap their profile avatar, OCR 'User ID:' from the popup, store it,
-    then Back out (which leaves the list at the same scroll position). No-op when
-    every member already has an ID. Returns the count newly captured."""
+    then Back out (which leaves the list at the same scroll position). An ID that
+    already belongs to another member is never stored twice: a pending row this
+    scan created is folded into that member instead (fold_new_pending_into).
+    No-op when every member already has an ID. Returns the folded names."""
+    folded: set[str] = set()
     needing = members_needing_ingame_id()
     if not needing:
         print("All members have an in-game ID, skipping ID capture.")
-        return 0
+        return folded
 
     targets = {name: mid for mid, name in needing}
     # Resolve on-screen cards the SAME way the main scan does (corrections,
@@ -72,13 +76,26 @@ def capture_ingame_ids(max_scrolls: int = 150) -> int:
             user_id = _read_user_id(screenshot())
             back()
             time.sleep(1.0)
+            mark_progress()
             if user_id is None:
                 print(f"  {canonical}: User ID not read, will retry next scan.")
                 continue
-            set_ingame_id(member_id, user_id)
             del targets[canonical]
+            owner_id = member_by_ingame_id(user_id)
+            if owner_id is not None and owner_id != member_id:
+                try:
+                    owner_name = fold_new_pending_into(member_id, owner_id)
+                except Exception as e:
+                    owner_name = None
+                    print(f"  {canonical}: fold into ID owner failed ({e}).")
+                if owner_name:
+                    folded.add(canonical)
+                    print(f"  {canonical}: User ID {user_id} is {owner_name}'s, merged into {owner_name}.")
+                else:
+                    print(f"  {canonical}: User ID {user_id} already belongs to member #{owner_id}, not stored.")
+                continue
+            set_ingame_id(member_id, user_id)
             captured += 1
-            mark_progress()
             print(f"  {canonical}: User ID {user_id} stored.")
 
         scroll_down()
@@ -94,5 +111,5 @@ def capture_ingame_ids(max_scrolls: int = 150) -> int:
 
     if targets:
         print(f"ID capture: {len(targets)} not found this pass: {', '.join(targets)}")
-    print(f"ID capture done, {captured} new ID(s).")
-    return captured
+    print(f"ID capture done, {captured} new ID(s), {len(folded)} merged by ID.")
+    return folded

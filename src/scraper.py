@@ -12,7 +12,7 @@ from device import (screenshot, scroll_to_top,
                     seconds_since_progress, mark_progress, restart_game)
 from nav import navigate_to_guild_members, wait_for_boot
 from parser import parse_members, Member
-from db import init_db, save_snapshot, validate_names, log_scan_timing, _utcnow
+from db import init_db, save_snapshot, validate_names, log_scan_timing, snapshot_member_count, _utcnow
 from capture_ids import capture_ingame_ids
 
 STALL_SECONDS = 120  # abort if no successful ADB call for this long (true hang, not slow)
@@ -175,9 +175,12 @@ def scrape_guild() -> tuple[list[Member], int]:
         all_members, uncertain = validate_names(all_members)
         snapshot_id, actual_count = save_snapshot(all_members, pending_names=set(uncertain))
         print(f"Saved to DB as snapshot #{snapshot_id}.")
+        folded = capture_ingame_ids()
+        if folded:
+            actual_count = snapshot_member_count(snapshot_id)
+        uncertain = [n for n in uncertain if n not in folded]
         if uncertain:
             print(f"REVIEW_NAMES: {', '.join(uncertain)}")
-        capture_ingame_ids()
         return all_members, actual_count
     finally:
         _done.set()

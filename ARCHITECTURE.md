@@ -495,6 +495,8 @@ A separate ADB pass that populates `members.ingame_id` (the in-game "User ID") f
 5. For each target found on screen: `tap(AVATAR_X, anchor_y + AVATAR_Y_OFFSET)` to open the profile popup, OCR the popup for the `User ID: <number>` string, call `set_ingame_id()`, then `back()` to return to the list.
 6. Stop when all targets are found, or the list ends (two consecutive no-change frames).
 
+An ID is never stored on two members. When the read ID already belongs to someone (`member_by_ingame_id`, which prefers a non-pending row), a pending row created by this same scan is folded into that member by `fold_new_pending_into()`: its one `member_snapshots` row moves to the owner (or is dropped when the owner was also read this scan, since snapshots are one row per week), the misread is saved as an `ingame_id` correction, and the duplicate is deleted. Any other clash is left alone with a warning. The function returns the folded names, and `scraper.py` prints `REVIEW_NAMES:` only after it runs, minus those names, so a misread recovered by ID never reaches the bot's review list.
+
 The two-frame-per-stop approach mirrors the mode scans: a card whose name the OCR flubs in one frame is often clean in the next. The multi-sample union means the tap decision uses the best available read.
 
 If a member's ID is not captured in one pass (the profile popup didn't render the ID in time), the script prints a warning and leaves `ingame_id` NULL so the next scan retries it.

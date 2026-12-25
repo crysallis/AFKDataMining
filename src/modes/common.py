@@ -15,7 +15,7 @@ from ocr import ocr_image, block_center, engine, get_engine_v5
 from modes.ocr_pipeline import OcrPipeline
 from db import (resolve_names, names_for_ids, RosterResolver, identity_key,
                 member_by_ingame_id, members_missing_ingame_id, set_ingame_id,
-                save_correction)
+                save_correction, _normalize_core)
 
 # "User ID: 18939236" in the profile popup. \D* skips the label/colon so the
 # captured digits are the ID, not the "Server: S282" number elsewhere on screen.
@@ -730,10 +730,14 @@ def make_id_fallback_hook(label: str, avatar_x: int = RANK_CARD_AVATAR_X,
                 continue  # already matched and already has an ID -- nothing to do
             tapped.add(ocr_name)
 
+            # Compare cleaned cores: the re-OCR reads the crown badge as a different
+            # glyph than the vote did ('Ash逝' vs 'Ash谐'), failing a raw-text match.
+            target = _normalize_core(ocr_name) or ocr_name.lower()
             row_y = None
             for box, text, _conf in ocr_image(stop_img):
                 cx, cy = block_center(box)
-                if SequenceMatcher(None, text.strip().lower(), ocr_name.lower()).ratio() >= 0.88:
+                seen = _normalize_core(text) or text.strip().lower()
+                if SequenceMatcher(None, seen, target).ratio() >= 0.88:
                     row_y = cy
                     break
             if row_y is None:
