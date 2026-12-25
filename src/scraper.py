@@ -1,5 +1,4 @@
 import argparse
-import atexit
 import importlib
 import logging
 import os
@@ -15,8 +14,7 @@ from nav import navigate_to_guild_members, wait_for_boot
 from parser import parse_members, Member
 from db import init_db, save_snapshot, validate_names, log_scan_timing, snapshot_member_count, _utcnow
 from capture_ids import capture_ingame_ids
-from run_guard import (acquire_scan_lock, release_scan_lock, setup_run_logging,
-                       set_current_mode, record_abort, BUSY_EXIT_CODE)
+from run_guard import begin_run, set_current_mode, record_abort, mode_finished
 
 STALL_SECONDS = 120  # abort if no successful ADB call for this long (true hang, not slow)
 NO_PROGRESS_SECONDS = 300  # restart the game if no confirmed nav/scroll progress for this long
@@ -34,13 +32,9 @@ LOCK_PATH = ROOT / "scan.lock"
 # Only a real run sets up logging and the lock: tests import this module and must
 # not touch the logs. It runs before the OCR import below so RapidOCR's start-up
 # output lands in the run's log.
+RUN_STARTED_AT = None
 if __name__ == "__main__":
-    _holder = acquire_scan_lock(LOCK_PATH)
-    if _holder:
-        print(f"SCAN_BUSY: another scan (pid {_holder.get('pid')}) started {_holder.get('started')}", flush=True)
-        sys.exit(BUSY_EXIT_CODE)
-    atexit.register(release_scan_lock, LOCK_PATH)
-    setup_run_logging(LOG_DIR)
+    RUN_STARTED_AT = begin_run(sys.argv, LOCK_PATH, LOG_DIR)
 
 # Header reads "Guild Member (88/90)" = current/capacity. We want the CURRENT
 # count (group 1), not capacity (group 2). Loose: OCR mangles the parens and
@@ -196,6 +190,8 @@ def _report_timing(mode: str, status: str, elapsed_seconds: float, run_started_a
     row that already landed. Mirrors how every other scan result is saved:
     immediately, by whichever side of the two repos produced it."""
     log_scan_timing(mode, status, round(elapsed_seconds * 1000), run_started_at)
+    if mode != "guild" and status == "success":
+        mode_finished()
 
 
 def force_for_mode(mode: str, force_rescan: bool, force_damage: bool) -> bool:
@@ -254,10 +250,11 @@ if __name__ == "__main__":
                            "(overwrites, doesn't duplicate)")
     cli.add_argument("--force-damage", action="store_true",
                       help="Run guild_duel_damage outside its Saturday-Sunday UTC window")
+    cli.add_argument("--run-id", type=int, help="scan_runs row created by the bot for a /scan")
     args = cli.parse_args()
 
     enabled = [m for m in MODES if getattr(args, m)]
-    run_started_at = _utcnow().isoformat()
+    run_started_at = RUN_STARTED_AT or _utcnow().isoformat()
 
     if args.guild or not enabled:
         _guild_start = time.time()

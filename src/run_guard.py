@@ -1,11 +1,14 @@
 """Per-run safety for scraper.py: one log file per scan, one scan at a time,
 and a record of which mode a watchdog stopped. Kept apart from scraper.py so
 tests can use it without importing the OCR engine."""
+import atexit
 import json
 import logging
 import os
+import re
 import sys
 import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,6 +18,27 @@ LOG_KEEP = 30
 BUSY_EXIT_CODE = 4
 
 _current = {"mode": None, "started": None, "run_started_at": None}
+
+RESULT_PREFIXES = ("DREAM_REALM", "AFK_STAGES", "ARENA", "SUPREME_ARENA", "HONOR_DUEL", "ARCANE_LAB",
+                   "CLASHFRONTS", "GUILD_DUEL", "GUILD_DUEL_DAMAGE", "HORN_RALLY", "MODE_FAILED")
+_RESULT_RE = re.compile(rf"^({'|'.join(RESULT_PREFIXES)}):")
+_SNAPSHOT_RE = re.compile(r"Saved to DB as snapshot #(\d+)")
+_DONE_RE = re.compile(r"Done\. Captured (\d+) members")
+TAIL_LINES = 15
+
+_run = {"id": None, "finished": False, "snapshot_id": None, "member_count": None, "review_names": [],
+        "mode_results": [], "modes_finished": 0, "aborted": None, "tail": deque(maxlen=TAIL_LINES)}
+
+
+class _LineObserver:
+    """A Tee sink that hands each complete printed line to observe_line."""
+    def __init__(self): self._buf = ""
+    def write(self, data):
+        self._buf += data
+        *lines, self._buf = self._buf.split("\n")
+        for line in lines:
+            observe_line(line)
+    def flush(self): pass
 
 
 class _Tee:
@@ -47,7 +71,7 @@ def setup_run_logging(log_dir: Path, now: datetime | None = None) -> Path:
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d-%H%M%S")
     path = log_dir / f"scan-{stamp}.log"
     fh = open(path, "a", encoding="utf-8", buffering=1)
-    sys.stdout = _Tee(sys.__stdout__, fh)
+    sys.stdout = _Tee(sys.__stdout__, fh, _LineObserver())
     sys.stderr = _Tee(sys.__stderr__, fh)
     logging.basicConfig(
         level=logging.DEBUG,
@@ -120,4 +144,143 @@ def record_abort(reason: str) -> str:
             log_scan_timing(mode, "aborted", elapsed_ms, _current["run_started_at"])
         except Exception:
             logging.exception("Could not record the aborted mode")
+    finish_run(exit_code=1)
     return line
+
+
+def observe_line(line: str) -> None:
+    """Collect what the bot needs from one printed line. Never raises."""
+    try:
+        line = line.rstrip("\r")
+        if not line.strip():
+            return
+        _run["tail"].append(line)
+        if m := _SNAPSHOT_RE.search(line):
+            _run["snapshot_id"] = int(m.group(1))
+        elif m := _DONE_RE.search(line):
+            _run["member_count"] = int(m.group(1))
+        elif line.startswith("REVIEW_NAMES:"):
+            for name in (n.strip() for n in line[len("REVIEW_NAMES:"):].split(",")):
+                if name and name not in _run["review_names"]:
+                    _run["review_names"].append(name)
+        elif line.startswith("MODE_ABORTED:"):
+            _run["aborted"] = line[len("MODE_ABORTED:"):].strip()
+        elif _RESULT_RE.match(line):
+            _run["mode_results"].append(line.strip())
+    except Exception:
+        pass
+
+
+def mode_finished() -> None:
+    _run["modes_finished"] += 1
+
+
+def run_status(snapshot_saved: bool, modes_finished: int, stopped: bool) -> str:
+    if not stopped:
+        return "complete"
+    return "partial" if snapshot_saved or modes_finished else "failed"
+
+
+def modes_from_argv(argv: list[str]) -> list[str]:
+    skip_next = False
+    modes = []
+    for a in argv[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if a == "--run-id":
+            skip_next = True
+            continue
+        if a.startswith("--") and not a.startswith("--force"):
+            modes.append(a[2:].replace("-", "_"))
+    return modes or ["guild"]
+
+
+def run_id_from_argv(argv: list[str]) -> int | None:
+    try:
+        return int(argv[argv.index("--run-id") + 1])
+    except (ValueError, IndexError):
+        return None
+
+
+def _utc_naive_iso() -> str:
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+
+
+def start_run(run_id: int | None, modes: list[str], log_file: str | None, pid: int, run_started_at: str) -> int | None:
+    """Adopt the bot's row (run_id) or insert a terminal row. Returns the id, or None on a DB error."""
+    try:
+        import db
+        with db._connect() as conn:
+            if run_id is not None:
+                conn.execute("UPDATE scan_runs SET status = 'running', pid = ?, log_file = ?, run_started_at = ? WHERE id = ?",
+                             (pid, log_file, run_started_at, run_id))
+                rid = run_id
+            else:
+                rid = conn.execute(
+                    "INSERT INTO scan_runs (run_started_at, pid, origin, modes, status, log_file) "
+                    "VALUES (?, ?, 'terminal', ?, 'running', ?)",
+                    (run_started_at, pid, json.dumps(modes), log_file)).lastrowid
+            conn.commit()
+        _run["id"] = rid
+        return rid
+    except Exception:
+        logging.exception("Could not record the scan run")
+        return None
+
+
+def finish_run(status: str | None = None, exit_code: int | None = None, error: str | None = None) -> None:
+    """Write the run's outcome once (the first call wins). Never raises."""
+    if _run["finished"] or _run["id"] is None:
+        return
+    _run["finished"] = True
+    try:
+        stopped = exit_code not in (None, 0)
+        final = status or run_status(_run["snapshot_id"] is not None, _run["modes_finished"], stopped)
+        import db
+        with db._connect() as conn:
+            conn.execute(
+                "UPDATE scan_runs SET ended_at = ?, status = ?, exit_code = ?, snapshot_id = ?, member_count = ?, "
+                "review_names = ?, mode_results = ?, modes_finished = ?, aborted = ?, error = ?, output_tail = ? "
+                "WHERE id = ?",
+                (_utc_naive_iso(), final, exit_code if exit_code is not None else 0, _run["snapshot_id"],
+                 _run["member_count"], json.dumps(_run["review_names"]), json.dumps(_run["mode_results"]),
+                 _run["modes_finished"], _run["aborted"], (error or None) and str(error)[:1000],
+                 "\n".join(_run["tail"]), _run["id"]))
+            conn.commit()
+    except Exception:
+        try:
+            logging.exception("Could not finish the scan run record")
+        except Exception:
+            pass
+
+
+def _install_excepthook() -> None:
+    previous = sys.excepthook
+    def hook(exc_type, exc, tb):
+        finish_run(exit_code=1, error=f"{exc_type.__name__}: {exc}")
+        previous(exc_type, exc, tb)
+    sys.excepthook = hook
+
+
+def begin_run(argv: list[str], lock_path: Path, log_dir: Path) -> str:
+    """Everything a real scraper run does before scanning: the lock (or a busy
+    exit), the run's log file and its scan_runs row, and the exit hooks that
+    finish the row. Returns run_started_at, shared with scan_timings."""
+    run_id = run_id_from_argv(argv)
+    modes = modes_from_argv(argv)
+    run_started_at = _utc_naive_iso()
+    holder = acquire_scan_lock(lock_path, is_scraper=_is_scraper)
+    if holder:
+        reason = f"another scan (pid {holder.get('pid')}) started {holder.get('started')}"
+        print(f"SCAN_BUSY: {reason}", flush=True)
+        start_run(run_id, modes, None, os.getpid(), run_started_at)
+        finish_run(status="busy", exit_code=BUSY_EXIT_CODE, error=reason)
+        sys.exit(BUSY_EXIT_CODE)
+    atexit.register(release_scan_lock, lock_path)
+    path = setup_run_logging(log_dir)
+    start_run(run_id, modes, path.name, os.getpid(), run_started_at)
+    atexit.register(finish_run)
+    _install_excepthook()
+    set_current_mode(None, run_started_at)
+    return run_started_at

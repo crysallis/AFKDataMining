@@ -167,6 +167,138 @@ for case in ("ok", "db_raises"):
                 rows = c.execute("SELECT mode, status FROM scan_timings").fetchall()
             check("[ok] the aborted row is written from the watchdog thread", rows, [("horn_rally", "aborted")])
 
+# --- scan_runs recorder -------------------------------------------------------------
+SCAN_RUNS_SQL = """CREATE TABLE scan_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_started_at TEXT NOT NULL, ended_at TEXT, pid INTEGER,
+    origin TEXT NOT NULL, channel_id TEXT, requested_by TEXT, modes TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL, exit_code INTEGER, snapshot_id INTEGER, member_count INTEGER,
+    review_names TEXT NOT NULL DEFAULT '[]', mode_results TEXT NOT NULL DEFAULT '[]',
+    modes_finished INTEGER NOT NULL DEFAULT 0, aborted TEXT, error TEXT, output_tail TEXT,
+    log_file TEXT, reported_at TEXT)"""
+
+check("run_status: no stop is complete", run_guard.run_status(True, 0, False), "complete")
+check("run_status: snapshot then stop is partial", run_guard.run_status(True, 0, True), "partial")
+check("run_status: modes then stop is partial", run_guard.run_status(False, 2, True), "partial")
+check("run_status: nothing saved then stop is failed", run_guard.run_status(False, 0, True), "failed")
+
+import importlib
+rg = importlib.reload(run_guard)
+for line in ["LOG_FILE: scan-x.log", "Saved to DB as snapshot #7.", "", "Done. Captured 87 members.",
+             "REVIEW_NAMES: Foo, Bar", "ARENA: saved 30 entries.", "REVIEW_NAMES: Bar, Baz",
+             "  progress chatter", "MODE_FAILED: dream_realm - boom", "MODE_ABORTED: horn_rally (stuck)"]:
+    rg.observe_line(line)
+check("observe_line: snapshot id", rg._run["snapshot_id"], 7)
+check("observe_line: member count", rg._run["member_count"], 87)
+check("observe_line: review names deduped in order", rg._run["review_names"], ["Foo", "Bar", "Baz"])
+check("observe_line: mode results in order", rg._run["mode_results"],
+      ["ARENA: saved 30 entries.", "MODE_FAILED: dream_realm - boom"])
+check("observe_line: aborted text", rg._run["aborted"], "horn_rally (stuck)")
+for i in range(20):
+    rg.observe_line(f"line {i}")
+check("observe_line: keeps the last 15 non-empty lines", list(rg._run["tail"])[0], "line 5")
+check("RESULT_PREFIXES mirrors the bot's MODE_OUTPUT_RE list",
+      rg.RESULT_PREFIXES, ("DREAM_REALM", "AFK_STAGES", "ARENA", "SUPREME_ARENA", "HONOR_DUEL", "ARCANE_LAB",
+                           "CLASHFRONTS", "GUILD_DUEL", "GUILD_DUEL_DAMAGE", "HORN_RALLY", "MODE_FAILED"))
+check("modes_from_argv: flags become modes", rg.modes_from_argv(["s.py", "--guild", "--horn-rally", "--run-id", "5"]),
+      ["guild", "horn_rally"])
+check("modes_from_argv: no mode flags means the roster scan", rg.modes_from_argv(["s.py", "--force-rescan"]), ["guild"])
+check("run_id_from_argv reads the id", rg.run_id_from_argv(["s.py", "--guild", "--run-id", "12"]), 12)
+check("run_id_from_argv is None for a terminal run", rg.run_id_from_argv(["s.py", "--guild"]), None)
+
+RUN_CHILD = r"""
+import os, sys, threading, sqlite3
+from pathlib import Path
+sys.path.insert(0, 'src')
+for _std in (sys.__stdout__, sys.__stderr__):
+    _std.reconfigure(encoding='utf-8', errors='replace')
+import db, run_guard
+tmp = Path(sys.argv[1]); scenario = sys.argv[2]; extra = sys.argv[3:]
+db.DB_PATH = tmp / 't.db'
+if scenario == 'busy':
+    run_guard._is_scraper = lambda p: True
+    (tmp / 'scan.lock').write_text('{"pid": %d, "started": "earlier"}' % os.getppid())
+rs = run_guard.begin_run(['scraper.py', *extra], tmp / 'scan.lock', tmp / 'logs')
+print('RUN_STARTED_AT ' + rs)
+if scenario in ('ok', 'dberr'):
+    print('Saved to DB as snapshot #7.')
+    print('Done. Captured 87 members.')
+    print('ARENA: saved 30 entries.')
+    run_guard.mode_finished()
+elif scenario == 'raise':
+    print('Saved to DB as snapshot #7.')
+    raise RuntimeError('boom in the guild scan')
+elif scenario == 'abort':
+    run_guard.set_current_mode('arena', rs)
+    print('ARENA: saved 30 entries.')
+    run_guard.mode_finished()
+    run_guard.set_current_mode('horn_rally', rs)
+    def wd():
+        run_guard.record_abort('no game progress for 300s')
+        sys.stdout.flush()
+        os._exit(1)
+    threading.Thread(target=wd).start()
+    threading.Event().wait(30)
+"""
+
+def run_child(scenario, *extra, schema=True, launching=False):
+    d = tempfile.mkdtemp()
+    with sqlite3.connect(Path(d) / "t.db") as c:
+        c.execute("CREATE TABLE scan_timings (id INTEGER PRIMARY KEY, mode TEXT, status TEXT, duration_ms INTEGER, run_started_at TEXT)")
+        if schema:
+            c.execute(SCAN_RUNS_SQL)
+            if launching:
+                c.execute("INSERT INTO scan_runs (run_started_at, origin, channel_id, modes, status) "
+                          "VALUES ('2026-12-25T00:00:00.000Z', 'discord', '111', '[\"guild\"]', 'launching')")
+    r = subprocess.run([sys.executable, "-c", RUN_CHILD, d, scenario, *extra], cwd=ROOT,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    rows = []
+    if schema:
+        with sqlite3.connect(Path(d) / "t.db") as c:
+            c.row_factory = sqlite3.Row
+            rows = [dict(x) for x in c.execute("SELECT * FROM scan_runs ORDER BY id")]
+    return r, r.stdout.decode("utf-8", errors="replace"), rows, Path(d)
+
+r, out, rows, d = run_child("ok", "--guild", "--arena", "--run-id", "1", launching=True)
+row = rows[0] if rows else {}
+check("[discord ok] exits 0", r.returncode, 0)
+check("[discord ok] adopts the bot's row, no second row", len(rows), 1)
+check("[discord ok] status complete", row.get("status"), "complete")
+check("[discord ok] pid recorded", bool(row.get("pid")), True)
+check("[discord ok] ended_at set", bool(row.get("ended_at")), True)
+check("[discord ok] snapshot and member count", (row.get("snapshot_id"), row.get("member_count")), (7, 87))
+check("[discord ok] mode results", row.get("mode_results"), '["ARENA: saved 30 entries."]')
+check("[discord ok] log file recorded", (row.get("log_file") or "").startswith("scan-"), True)
+check("[discord ok] run_started_at shared with the run", "RUN_STARTED_AT " + str(row.get("run_started_at")) in out, True)
+check("[discord ok] channel kept", row.get("channel_id"), "111")
+check("[discord ok] output lines unchanged", "Saved to DB as snapshot #7." in out and "LOG_FILE: scan-" in out, True)
+check("[discord ok] lock released", (d / "scan.lock").exists(), False)
+
+r, out, rows, d = run_child("ok", "--horn-rally")
+check("[terminal] one terminal row", [(x["origin"], x["status"], x["modes"]) for x in rows],
+      [("terminal", "complete", '["horn_rally"]')])
+check("[terminal] channel empty", rows[0]["channel_id"] if rows else "missing", None)
+
+r, out, rows, d = run_child("raise", "--guild")
+check("[raise] exits non-zero", r.returncode != 0, True)
+check("[raise] snapshot then crash is partial", rows[0]["status"] if rows else None, "partial")
+check("[raise] error holds the exception", "boom in the guild scan" in (rows[0]["error"] or "") if rows else False, True)
+
+r, out, rows, d = run_child("abort", "--arena", "--horn-rally")
+check("[abort] exits 1", r.returncode, 1)
+check("[abort] a finished mode then a watchdog stop is partial", rows[0]["status"] if rows else None, "partial")
+check("[abort] modes_finished 1", rows[0]["modes_finished"] if rows else None, 1)
+check("[abort] aborted text recorded", rows[0]["aborted"] if rows else None, "horn_rally (no game progress for 300s)")
+
+r, out, rows, d = run_child("busy", "--guild", "--run-id", "1", launching=True)
+check("[busy] exits 4", r.returncode, 4)
+check("[busy] SCAN_BUSY still printed", "SCAN_BUSY:" in out, True)
+check("[busy] the bot's row is finished as busy", (rows[0]["status"], rows[0]["exit_code"]) if rows else None, ("busy", 4))
+check("[busy] the reason names the holder", "earlier" in (rows[0]["error"] or "") if rows else False, True)
+
+r, out, rows, d = run_child("dberr", "--guild", schema=False)
+check("finish_run swallows a DB error: exit 0", r.returncode, 0)
+check("finish_run swallows a DB error: lines still printed", "Done. Captured 87 members." in out, True)
+
 # --- importing scraper touches no log or lock -------------------------------------
 logs_dir = ROOT / "logs"
 before = sorted(p.name for p in logs_dir.glob("*")) if logs_dir.exists() else []
