@@ -6,9 +6,11 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import sys
 import time
 from collections import deque
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,6 +27,8 @@ _RESULT_RE = re.compile(rf"^({'|'.join(RESULT_PREFIXES)}):")
 _SNAPSHOT_RE = re.compile(r"Saved to DB as snapshot #(\d+)")
 _DONE_RE = re.compile(r"Done\. Captured (\d+) members")
 TAIL_LINES = 15
+WRITE_ATTEMPTS = 4
+WRITE_BACKOFF = 2.0
 
 _run = {"id": None, "finished": False, "snapshot_id": None, "member_count": None, "review_names": [],
         "mode_results": [], "modes_finished": 0, "aborted": None, "tail": deque(maxlen=TAIL_LINES)}
@@ -207,23 +211,36 @@ def _utc_naive_iso() -> str:
     return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
 
+def _db_write(fn):
+    """Run fn(conn) and commit, retrying while another writer holds the DB lock."""
+    import db
+    for attempt in range(WRITE_ATTEMPTS):
+        try:
+            with db._connect() as conn:
+                result = fn(conn)
+                conn.commit()
+                return result
+        except sqlite3.OperationalError as e:
+            if attempt == WRITE_ATTEMPTS - 1 or not any(w in str(e) for w in ("locked", "busy")):
+                raise
+            time.sleep(WRITE_BACKOFF)
+
+
 def start_run(run_id: int | None, modes: list[str], log_file: str | None, pid: int, run_started_at: str) -> int | None:
     """Adopt the bot's row (run_id) or insert a terminal row. Returns the id, or None on a DB error."""
+    if run_id is not None:
+        _run["id"] = run_id
     try:
-        import db
-        with db._connect() as conn:
-            if run_id is not None:
-                conn.execute("UPDATE scan_runs SET status = 'running', pid = ?, log_file = ?, run_started_at = ? WHERE id = ?",
-                             (pid, log_file, run_started_at, run_id))
-                rid = run_id
-            else:
-                rid = conn.execute(
-                    "INSERT INTO scan_runs (run_started_at, pid, origin, modes, status, log_file) "
-                    "VALUES (?, ?, 'terminal', ?, 'running', ?)",
-                    (run_started_at, pid, json.dumps(modes), log_file)).lastrowid
-            conn.commit()
-        _run["id"] = rid
-        return rid
+        if run_id is not None:
+            _db_write(lambda conn: conn.execute(
+                "UPDATE scan_runs SET status = 'running', pid = ?, log_file = ?, run_started_at = ? "
+                "WHERE id = ? AND ended_at IS NULL", (pid, log_file, run_started_at, run_id)))
+            return run_id
+        _run["id"] = _db_write(lambda conn: conn.execute(
+            "INSERT INTO scan_runs (run_started_at, pid, origin, modes, status, log_file) "
+            "VALUES (?, ?, 'terminal', ?, 'running', ?)",
+            (run_started_at, pid, json.dumps(modes), log_file)).lastrowid)
+        return _run["id"]
     except Exception:
         logging.exception("Could not record the scan run")
         return None
@@ -237,22 +254,30 @@ def finish_run(status: str | None = None, exit_code: int | None = None, error: s
     try:
         stopped = exit_code not in (None, 0)
         final = status or run_status(_run["snapshot_id"] is not None, _run["modes_finished"], stopped)
-        import db
-        with db._connect() as conn:
-            conn.execute(
-                "UPDATE scan_runs SET ended_at = ?, status = ?, exit_code = ?, snapshot_id = ?, member_count = ?, "
-                "review_names = ?, mode_results = ?, modes_finished = ?, aborted = ?, error = ?, output_tail = ? "
-                "WHERE id = ?",
-                (_utc_naive_iso(), final, exit_code if exit_code is not None else 0, _run["snapshot_id"],
-                 _run["member_count"], json.dumps(_run["review_names"]), json.dumps(_run["mode_results"]),
-                 _run["modes_finished"], _run["aborted"], (error or None) and str(error)[:1000],
-                 "\n".join(_run["tail"]), _run["id"]))
-            conn.commit()
+        values = (_utc_naive_iso(), final, exit_code if exit_code is not None else 0, _run["snapshot_id"],
+                  _run["member_count"], json.dumps(_run["review_names"]), json.dumps(_run["mode_results"]),
+                  _run["modes_finished"], _run["aborted"], (error or None) and str(error)[:1000],
+                  "\n".join(_run["tail"]), _run["id"])
+        _db_write(lambda conn: conn.execute(
+            "UPDATE scan_runs SET ended_at = ?, status = ?, exit_code = ?, snapshot_id = ?, member_count = ?, "
+            "review_names = ?, mode_results = ?, modes_finished = ?, aborted = ?, error = ?, output_tail = ? "
+            "WHERE id = ? AND ended_at IS NULL", values))
     except Exception:
         try:
             logging.exception("Could not finish the scan run record")
         except Exception:
             pass
+
+
+@contextmanager
+def record_system_exit():
+    """sys.exit skips sys.excepthook, so record its code before the atexit hook would call it complete."""
+    try:
+        yield
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        finish_run(exit_code=code, error=None if code == 0 else f"exited with code {code}")
+        raise
 
 
 def _install_excepthook() -> None:

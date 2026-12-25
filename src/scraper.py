@@ -14,7 +14,7 @@ from nav import navigate_to_guild_members, wait_for_boot
 from parser import parse_members, Member
 from db import init_db, save_snapshot, validate_names, log_scan_timing, snapshot_member_count, _utcnow
 from capture_ids import capture_ingame_ids
-from run_guard import begin_run, set_current_mode, record_abort, mode_finished
+from run_guard import begin_run, set_current_mode, record_abort, mode_finished, record_system_exit
 
 STALL_SECONDS = 120  # abort if no successful ADB call for this long (true hang, not slow)
 NO_PROGRESS_SECONDS = 300  # restart the game if no confirmed nav/scroll progress for this long
@@ -251,7 +251,8 @@ if __name__ == "__main__":
     cli.add_argument("--force-damage", action="store_true",
                       help="Run guild_duel_damage outside its Saturday-Sunday UTC window")
     cli.add_argument("--run-id", type=int, help="scan_runs row created by the bot for a /scan")
-    args = cli.parse_args()
+    with record_system_exit():
+        args = cli.parse_args()
 
     enabled = [m for m in MODES if getattr(args, m)]
     run_started_at = RUN_STARTED_AT or _utcnow().isoformat()

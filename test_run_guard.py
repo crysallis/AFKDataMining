@@ -217,9 +217,26 @@ db.DB_PATH = tmp / 't.db'
 if scenario == 'busy':
     run_guard._is_scraper = lambda p: True
     (tmp / 'scan.lock').write_text('{"pid": %d, "started": "earlier"}' % os.getppid())
+def hold_lock(seconds, ready):
+    c = sqlite3.connect(tmp / 't.db', isolation_level=None)
+    c.execute('BEGIN IMMEDIATE')
+    ready.set()
+    threading.Event().wait(seconds)
+    c.execute('COMMIT')
+if scenario == 'locked_start':
+    ready = threading.Event()
+    threading.Thread(target=hold_lock, args=(7, ready), daemon=True).start()
+    ready.wait()
 rs = run_guard.begin_run(['scraper.py', *extra], tmp / 'scan.lock', tmp / 'logs')
 print('RUN_STARTED_AT ' + rs)
-if scenario in ('ok', 'dberr'):
+if scenario == 'sysexit':
+    with run_guard.record_system_exit():
+        sys.exit(2)
+if scenario == 'locked_finish':
+    ready = threading.Event()
+    threading.Thread(target=hold_lock, args=(7, ready), daemon=True).start()
+    ready.wait()
+if scenario in ('ok', 'dberr', 'locked_finish', 'locked_start'):
     print('Saved to DB as snapshot #7.')
     print('Done. Captured 87 members.')
     print('ARENA: saved 30 entries.')
@@ -240,15 +257,19 @@ elif scenario == 'abort':
     threading.Event().wait(30)
 """
 
-def run_child(scenario, *extra, schema=True, launching=False):
+def run_child(scenario, *extra, schema=True, launching=False, ended=False):
     d = tempfile.mkdtemp()
     with sqlite3.connect(Path(d) / "t.db") as c:
+        c.execute("PRAGMA journal_mode=WAL")
         c.execute("CREATE TABLE scan_timings (id INTEGER PRIMARY KEY, mode TEXT, status TEXT, duration_ms INTEGER, run_started_at TEXT)")
         if schema:
             c.execute(SCAN_RUNS_SQL)
             if launching:
                 c.execute("INSERT INTO scan_runs (run_started_at, origin, channel_id, modes, status) "
                           "VALUES ('2026-12-25T00:00:00.000Z', 'discord', '111', '[\"guild\"]', 'launching')")
+                if ended:
+                    c.execute("UPDATE scan_runs SET status = 'lost', ended_at = '2026-12-25T00:05:00.000Z', "
+                              "error = 'never started', reported_at = '2026-12-25T00:05:01.000Z'")
     r = subprocess.run([sys.executable, "-c", RUN_CHILD, d, scenario, *extra], cwd=ROOT,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
     rows = []
@@ -298,6 +319,25 @@ check("[busy] the reason names the holder", "earlier" in (rows[0]["error"] or ""
 r, out, rows, d = run_child("dberr", "--guild", schema=False)
 check("finish_run swallows a DB error: exit 0", r.returncode, 0)
 check("finish_run swallows a DB error: lines still printed", "Done. Captured 87 members." in out, True)
+
+r, out, rows, d = run_child("locked_finish", "--guild", "--run-id", "1", launching=True)
+check("[locked finish] exits 0", r.returncode, 0)
+check("[locked finish] the row is still finished once the lock clears",
+      (rows[0]["status"], rows[0]["snapshot_id"]) if rows else None, ("complete", 7))
+
+r, out, rows, d = run_child("locked_start", "--guild", "--run-id", "1", launching=True)
+check("[locked start] exits 0", r.returncode, 0)
+check("[locked start] the bot's row is adopted and finished",
+      (rows[0]["status"], bool(rows[0]["pid"]), rows[0]["snapshot_id"]) if rows else None, ("complete", True, 7))
+
+r, out, rows, d = run_child("ok", "--guild", "--run-id", "1", launching=True, ended=True)
+check("[already lost] a row the bot already ended is left as it was",
+      (rows[0]["status"], rows[0]["error"]) if rows else None, ("lost", "never started"))
+
+r, out, rows, d = run_child("sysexit", "--guild", "--run-id", "1", launching=True)
+check("[sys.exit] exits 2", r.returncode, 2)
+check("[sys.exit] a nonzero exit is recorded as failed, not complete",
+      (rows[0]["status"], rows[0]["exit_code"]) if rows else None, ("failed", 2))
 
 # --- importing scraper touches no log or lock -------------------------------------
 logs_dir = ROOT / "logs"
