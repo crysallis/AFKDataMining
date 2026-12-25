@@ -51,6 +51,7 @@ ranks are not corrected; `get_missing_dream_realm_days` only looks for absent da
 | File | Purpose |
 |---|---|
 | `src/scraper.py` | Main entry point · navigates game, captures screen, runs OCR · CLI flags for guild scan + each mode (see README.md) |
+| `src/run_guard.py` | Per-run plumbing, set up only under `scraper.py`'s `__main__` (importing scraper in a test creates no log or lock) · `setup_run_logging` writes one `logs/scan-YYYYMMDD-HHMMSS.log` (UTC) per run, tees stdout/stderr into it, prints `LOG_FILE: <name>` first and keeps the newest 30 (`LOG_KEEP`) · `acquire_scan_lock` writes `scan.lock` (`{pid, started}`); a second run while a live scraper holds it prints `SCAN_BUSY: ...` and exits 4 (`BUSY_EXIT_CODE`), a stale or unreadable lock is replaced (liveness via `psutil` + cmdline, since `os.kill(pid, 0)` terminates a process on Windows) · `record_abort` is what both watchdogs call before exiting: prints `MODE_ABORTED: <mode> (<reason>)` and writes an `aborted` `scan_timings` row for the mode that was running (`set_current_mode`) · the bot reads `MODE_ABORTED`/`SCAN_BUSY`/`LOG_FILE` and treats a stop after the snapshot saved as a partial success · pinned by `test_run_guard.py` |
 | `src/nav.py` | Screen navigation via ADB + template matching · screen-aware routing back to guild home | · waits: `_wait_until_stable` uses a real clock (its timeout used to count only its sleeps, so a 4s timeout cost 11 to 16s on an animated screen) · `_wait_until_arrived(is_there)` returns the moment a target shows, `_tap_to_reach` polls for the target, and `_ocr_tap_text(timeout=)` retries until the target shows, so chained OCR taps no longer wait for stillness first · pinned by `test_nav_waits.py` (including an AST guard against a bare wait directly before an OCR tap)
 | `src/device.py` | ADB interface (screenshot, tap, swipe, scroll) · leak-free `_shell`, retry/restart logic |
 | `src/ocr.py` | Shared OCR wrapper (RapidOCR PP-OCRv5, v3 fallback) · `ocr_image()` runs the v5 engine with `use_cls=False`: the text-angle classifier flipped near-rotation-symmetric names (`XIII'th` read as `4.IIX`, dropped as unmatched from the Clashfronts scan) and the game UI never renders rotated text, so the classifier only adds flips · pinned by `test_ocr_no_angle_classifier.py` |
@@ -160,7 +161,9 @@ silently mix current-phase reads into the backfilled phase's data.
 - `device.py` `_shell` is leak-free: synchronous, context-managed connections;
   retry 2 → restart adb server (server_kill, psutil kill fallback) → 2 more.
 - A no-progress watchdog in `scraper.py` aborts if no successful ADB call for
-  `STALL_SECONDS` (120) — kills adb and exits rather than hanging. This only
+  `STALL_SECONDS` (120) — kills adb and exits rather than hanging. Both
+  watchdogs call `run_guard.record_abort()` first, so the run's log, the bot's
+  report and `scan_timings` all name the mode that stopped. This only
   catches a wedged ADB *transport* — see the game-progress watchdog below for
   the separate case where ADB stays responsive but the game itself is stuck.
 - **AdGuard must exclude `C:\platform-tools\adb.exe`** — its loopback filtering

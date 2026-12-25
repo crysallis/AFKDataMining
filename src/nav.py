@@ -56,7 +56,7 @@ def find_template(
     threshold: float = 0.80,
 ) -> tuple[int, int] | None:
     """Return (cx, cy) of best template match, or None if below threshold.
-    Logs the match score (DEBUG) so confidence is visible in scraper.log."""
+    Logs the match score (DEBUG) so confidence is visible in the run's log (logs/scan-*.log)."""
     tmpl = _load_template(template_path)
     if tmpl is None:
         return None

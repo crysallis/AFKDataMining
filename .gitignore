@@ -19,8 +19,10 @@ screen_tmp.png
 debug_*.png
 debug_*.py
 
-# Live log output
+# Live log output (one file per scan run) and the one-scan-at-a-time lock
 scraper.log
+logs/
+scan.lock
 
 # DB file itself (shared with bot, not committed)
 guild.db

@@ -1,4 +1,5 @@
 import argparse
+import atexit
 import importlib
 import logging
 import os
@@ -14,6 +15,8 @@ from nav import navigate_to_guild_members, wait_for_boot
 from parser import parse_members, Member
 from db import init_db, save_snapshot, validate_names, log_scan_timing, snapshot_member_count, _utcnow
 from capture_ids import capture_ingame_ids
+from run_guard import (acquire_scan_lock, release_scan_lock, setup_run_logging,
+                       set_current_mode, record_abort, BUSY_EXIT_CODE)
 
 STALL_SECONDS = 120  # abort if no successful ADB call for this long (true hang, not slow)
 NO_PROGRESS_SECONDS = 300  # restart the game if no confirmed nav/scroll progress for this long
@@ -24,27 +27,20 @@ for _std in (sys.__stdout__, sys.__stderr__):
     except Exception:
         pass
 
-LOG_PATH = Path(__file__).parent.parent / "scraper.log"
+ROOT = Path(__file__).parent.parent
+LOG_DIR = ROOT / "logs"
+LOCK_PATH = ROOT / "scan.lock"
 
-_log_fh = open(LOG_PATH, 'w', encoding='utf-8', buffering=1)
-
-class _Tee:
-    def __init__(self, *streams): self.streams = streams
-    def write(self, data):
-        for s in self.streams: s.write(data)
-    def flush(self):
-        for s in self.streams: s.flush()
-    def fileno(self): return self.streams[0].fileno()
-
-sys.stdout = _Tee(sys.__stdout__, _log_fh)
-sys.stderr = _Tee(sys.__stderr__, _log_fh)
-
-logging.basicConfig(
-    level=logging.DEBUG,
-    format='%(asctime)s %(levelname)-7s %(message)s',
-    datefmt='%H:%M:%S',
-    handlers=[logging.StreamHandler(sys.__stdout__), logging.FileHandler(LOG_PATH, mode='a', encoding='utf-8')],
-)
+# Only a real run sets up logging and the lock: tests import this module and must
+# not touch the logs. It runs before the OCR import below so RapidOCR's start-up
+# output lands in the run's log.
+if __name__ == "__main__":
+    _holder = acquire_scan_lock(LOCK_PATH)
+    if _holder:
+        print(f"SCAN_BUSY: another scan (pid {_holder.get('pid')}) started {_holder.get('started')}", flush=True)
+        sys.exit(BUSY_EXIT_CODE)
+    atexit.register(release_scan_lock, LOCK_PATH)
+    setup_run_logging(LOG_DIR)
 
 # Header reads "Guild Member (88/90)" = current/capacity. We want the CURRENT
 # count (group 1), not capacity (group 2). Loose: OCR mangles the parens and
@@ -106,6 +102,7 @@ def _start_stall_watchdog(done: threading.Event) -> None:
         while not done.wait(5):
             if seconds_since_activity() > STALL_SECONDS:
                 logging.error("Watchdog: no ADB progress for %ds - aborting.", STALL_SECONDS)
+                record_abort(f"no ADB progress for {STALL_SECONDS}s")
                 kill_adb_process()
                 os._exit(1)
     threading.Thread(target=loop, daemon=True).start()
@@ -132,6 +129,7 @@ def _start_game_progress_watchdog(done: threading.Event) -> None:
         while not done.wait(10):
             if seconds_since_progress() > NO_PROGRESS_SECONDS:
                 logging.error("Watchdog: no game progress for %ds - restarting game.", NO_PROGRESS_SECONDS)
+                record_abort(f"no game progress for {NO_PROGRESS_SECONDS}s")
                 try:
                     restart_game()
                     # A fresh launch lands on the title screen, not a scannable
@@ -225,6 +223,7 @@ def run_modes(enabled: list[str], run_started_at: str, force_rescan: bool = Fals
     try:
         for mode in enabled:
             print(f"\nMode scan: {mode}")
+            set_current_mode(mode, run_started_at)
             mark_activity()
             mark_progress()
             start = time.time()
@@ -260,6 +259,7 @@ if __name__ == "__main__":
 
     if args.guild or not enabled:
         _guild_start = time.time()
+        set_current_mode("guild", run_started_at)
         try:
             members, actual_count = scrape_guild()
         except Exception:

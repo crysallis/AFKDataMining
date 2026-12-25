@@ -164,7 +164,7 @@ On exhaustion: save debug_nav_fail.png and raise RuntimeError
 
 **Popup handling:** `_dismiss_popup()` looks for known modal templates (`popup_cancel`, `popup_close` — capture the "No"/stay button of the exit dialog). Missing templates are skipped gracefully; the dialog also closes on Back, so navigation still recovers without them.
 
-**Match confidence** is now logged at DEBUG for every `find_template` call (`match <name> <score> / <threshold>`), so `scraper.log` shows exactly how confident — or marginal — each identification is. Use that to decide whether a template needs recapturing larger/cleaner.
+**Match confidence** is now logged at DEBUG for every `find_template` call (`match <name> <score> / <threshold>`), so the run's log (`logs/scan-*.log`, one per run) shows exactly how confident — or marginal — each identification is. Use that to decide whether a template needs recapturing larger/cleaner.
 
 If template matching can't find a UI element, hardcoded fallback coordinates are used · this handles cases where confidence is below threshold but the element is in its expected position. The back-press is routed through `device.py` (`back()`), so it gets the same ADB watchdog as every other command.
 
