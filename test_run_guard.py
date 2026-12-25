@@ -128,6 +128,45 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     check("with no mode set the abort is the guild scan",
           run_guard.record_abort("no ADB progress for 120s"), "MODE_ABORTED: guild (no ADB progress for 120s)")
 
+# --- a watchdog abort from a thread, piped, then a hard exit --------------------
+WATCHDOG_CHILD = r"""
+import os, sys, threading, sqlite3
+from pathlib import Path
+sys.path.insert(0, 'src')
+for _std in (sys.__stdout__, sys.__stderr__):
+    _std.reconfigure(encoding='utf-8', errors='replace')
+import db, run_guard
+tmp = Path(sys.argv[1])
+db.DB_PATH = tmp / 't.db'
+if sys.argv[2] == 'ok':
+    with sqlite3.connect(db.DB_PATH) as c:
+        c.execute('CREATE TABLE scan_timings (mode TEXT, status TEXT, duration_ms INTEGER, run_started_at TEXT)')
+run_guard.setup_run_logging(tmp / 'logs')
+print('Saved to DB as snapshot #7')
+print('REVIEW_NAMES: Ash\u8c10, \u0410\u043b\u0435\u043a\u0441')
+run_guard.set_current_mode('horn_rally', '2026-12-25T06:00:00')
+def watchdog():
+    run_guard.record_abort('no game progress for 300s')
+    sys.stdout.flush()
+    os._exit(1)
+threading.Thread(target=watchdog).start()
+threading.Event().wait(30)
+"""
+for case in ("ok", "db_raises"):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        r = subprocess.run([sys.executable, "-c", WATCHDOG_CHILD, d, case], cwd=ROOT,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        out = r.stdout.decode("utf-8", errors="replace")
+        check(f"[{case}] the watchdog thread hard-exits with 1", r.returncode, 1)
+        check(f"[{case}] the snapshot line reaches the piped parent", "Saved to DB as snapshot #7" in out, True)
+        check(f"[{case}] non-Latin names survive the pipe", "Ash\u8c10, \u0410\u043b\u0435\u043a\u0441" in out, True)
+        check(f"[{case}] MODE_ABORTED reaches the piped parent",
+              "MODE_ABORTED: horn_rally (no game progress for 300s)" in out, True)
+        if case == "ok":
+            with sqlite3.connect(Path(d) / "t.db") as c:
+                rows = c.execute("SELECT mode, status FROM scan_timings").fetchall()
+            check("[ok] the aborted row is written from the watchdog thread", rows, [("horn_rally", "aborted")])
+
 # --- importing scraper touches no log or lock -------------------------------------
 logs_dir = ROOT / "logs"
 before = sorted(p.name for p in logs_dir.glob("*")) if logs_dir.exists() else []

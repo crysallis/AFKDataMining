@@ -104,6 +104,7 @@ def _start_stall_watchdog(done: threading.Event) -> None:
                 logging.error("Watchdog: no ADB progress for %ds - aborting.", STALL_SECONDS)
                 record_abort(f"no ADB progress for {STALL_SECONDS}s")
                 kill_adb_process()
+                sys.stdout.flush()
                 os._exit(1)
     threading.Thread(target=loop, daemon=True).start()
     logging.info("Watchdog active: aborts if no ADB progress for %ds.", STALL_SECONDS)
@@ -138,6 +139,7 @@ def _start_game_progress_watchdog(done: threading.Event) -> None:
                     wait_for_boot()
                 except Exception:
                     logging.exception("Watchdog: restart_game()/wait_for_boot() failed.")
+                sys.stdout.flush()
                 os._exit(1)
     threading.Thread(target=loop, daemon=True).start()
     logging.info("Watchdog active: restarts game if no nav/scroll progress for %ds.", NO_PROGRESS_SECONDS)
