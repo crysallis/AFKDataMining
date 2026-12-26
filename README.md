@@ -1,5 +1,7 @@
 # AFKDataMining
 
+[![tests](https://github.com/crysallis/AFKDataMining/actions/workflows/test.yml/badge.svg)](https://github.com/crysallis/AFKDataMining/actions/workflows/test.yml)
+
 Automated guild data scraper for AFK Journey. Connects to BlueStacks via ADB, navigates to the guild member list, extracts member data using OCR, and saves weekly snapshots to a shared SQLite database.
 
 ---
@@ -121,7 +123,7 @@ AFKDataMining/
                             stores ingame_id in DB. Runs after main scan for members
                             with no stored ID.
         templates/          Reference PNG files for template matching.
-    test_rank_scan.py       Stress tester: takes N live ADB frames, reports rank #1
+    stress_rank_scan.py     Stress tester: takes N live ADB frames, reports rank #1
                             detection rate split OCR vs template match.
     test_nav_waits.py       Navigation wait helpers (real clock, arrival wait, OCR tap timeout).
     test_ocr_pipeline.py    scroll_scan background OCR worker (ordering, errors, overlap).

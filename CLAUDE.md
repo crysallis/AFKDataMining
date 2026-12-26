@@ -22,7 +22,7 @@ Give a brief what's-done / what's-pending summary before starting the task.
 
 This file keeps the rules a session must not break: template capture, tuned constants, navigation, ADB, dead ends, and the schema list (the `githooks/pre-commit` hook and `check-db-schema-doc.sh` string-match every `db.py` table name against this file, so every table must stay named here). Per-file write-ups and the full mode histories (Clashfronts, Guild Duel, Horn Rally, the weekend damage scan, ID-assisted resolution, scan speed, the game-progress watchdog) are in `ARCHITECTURE.md`, section "Reference detail". **Grep it for a mode or file before changing it.** A new mode or file gets one short line here and its write-up there.
 
-Tests are plain scripts: `venv/Scripts/python.exe test_x.py`, judged on the exit code (never through a pipe to tail). GitHub Actions (`.github/workflows/test.yml`, Windows, Python 3.14) runs every `test_*.py` on each push to main and each PR, then fails if a `guild.db` appeared: a test must point `db.DB_PATH` at a temp file before anything touches the database. Enable the hooks once per clone with `git config core.hooksPath githooks`.
+Tests are plain scripts: `venv/Scripts/python.exe test_x.py`, judged on the exit code (never through a pipe to tail). GitHub Actions (`.github/workflows/test.yml`, Windows, Python 3.14) runs every `test_*.py` on each push to main and each PR, then fails if a `guild.db` appeared (`test_*.py` must run without the game: live-device scripts like `stress_rank_scan.py` take another name): a test must point `db.DB_PATH` at a temp file before anything touches the database. Enable the hooks once per clone with `git config core.hooksPath githooks`.
 
 ## Key Files (one line each)
 

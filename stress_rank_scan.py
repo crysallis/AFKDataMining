@@ -1,6 +1,6 @@
 """Stress-test rank detection on the current screen (no scrolling).
 Run while the DR rankings list is visible in the game.
-Usage: python test_rank_scan.py [N=20]
+Usage: python stress_rank_scan.py [N=20]
 """
 import sys, time
 sys.path.insert(0, "src")
