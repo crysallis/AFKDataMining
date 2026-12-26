@@ -16,6 +16,10 @@ from datetime import datetime
 
 from modes.horn_rally import _parse, event_date_for
 
+_tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+db.DB_PATH = Path(_tmp.name) / "test_guild.db"
+db.init_db()
+
 failures = 0
 total = 0
 
@@ -65,9 +69,6 @@ check("a Thursday scan counts for the previous Friday, not the coming one",
 check("the next Friday starts a new date",
       event_date_for(datetime(2026, 11, 13, 20, 0)), "2026-11-13")
 
-_tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-db.DB_PATH = Path(_tmp.name) / "test_guild.db"
-db.init_db()
 with db._connect() as conn:
     conn.execute("CREATE TABLE IF NOT EXISTS warbands (id INTEGER PRIMARY KEY, name TEXT)")
     for i, n in enumerate(["Alpha", "Bravo", "Charlie"], start=1):

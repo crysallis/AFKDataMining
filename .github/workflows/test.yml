@@ -1,0 +1,44 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+
+      - name: Install packages
+        run: pip install -r requirements.txt
+
+      - name: Run tests
+        shell: bash
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          failed=""
+          for f in test_*.py; do
+            echo "::group::$f"
+            python "$f" || failed="$failed $f"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Failed:$failed"
+            exit 1
+          fi
+
+      - name: No test touched guild.db
+        shell: bash
+        run: |
+          if [ -e guild.db ]; then
+            echo "::error::A test created guild.db, so it would read or write the real database on a dev machine"
+            exit 1
+          fi
